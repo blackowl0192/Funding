@@ -105,6 +105,11 @@ class TradingSettings:
     futures_taker_base_fee: Decimal
     fee_discount_rate: Decimal
     default_execution_mode: ExecutionMode
+    exit_negative_events_threshold: int
+    exit_min_positive_persistence: Decimal
+    exit_short_window_events: int
+    watch_short_mean_threshold: Decimal
+    funding_trend_tolerance_rate: Decimal
 
     @property
     def free_reserve(self) -> Decimal:

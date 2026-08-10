@@ -1,24 +1,25 @@
 {% extends "base.html" %}
 
-{% block title %}Dashboard | Funding Arbitrage Terminal{% endblock %}
+{% block title %}Обзор | Funding Arbitrage Terminal{% endblock %}
 
 {% block content %}
 <header class="page-header">
   <div>
-    <p class="eyebrow">Local Binance research workspace</p>
+    <p class="eyebrow">Локальный multi-exchange workspace</p>
     <h1>Funding Arbitrage Terminal</h1>
   </div>
   <div class="header-actions">
-    <a class="button" href="/import">Upload Universe</a>
-    <a class="button secondary" href="/symbols">Symbols</a>
-    <a class="button secondary" href="/funding">Funding</a>
-    <a class="button secondary" href="/settings">Settings</a>
+    <a class="button" href="/import">Импорт universe</a>
+    <a class="button secondary" href="/symbols">Монеты</a>
+    <a class="button secondary" href="/funding">Фандинг</a>
+    <a class="button secondary" href="/routes">Маршруты</a>
+    <a class="button secondary" href="/settings">Настройки</a>
   </div>
 </header>
 
 <section class="status-grid">
   <article class="metric">
-    <span>Database</span>
+    <span>База данных</span>
     <strong class="badge {{ database_status }}">{{ database_status|upper }}</strong>
   </article>
   <article class="metric">
@@ -29,66 +30,94 @@
     <span>Binance Futures API</span>
     <strong class="badge {{ futures_status }}">{{ futures_status|upper }}</strong>
   </article>
+  <article class="metric">
+    <span>Bybit Public API</span>
+    <strong class="badge {{ bybit_status }}">{{ bybit_status|upper }}</strong>
+  </article>
 </section>
 
 <section class="metric-grid">
   <article class="metric">
-    <span>Total imported assets</span>
+    <span>Включенные биржи</span>
+    <strong>{{ multi_stats.enabled_exchanges }}</strong>
+  </article>
+  <article class="metric">
+    <span>Активы</span>
     <strong>{{ stats.total_symbols }}</strong>
   </article>
   <article class="metric">
-    <span>Eligible assets</span>
+    <span>Активные инструменты</span>
+    <strong>{{ multi_stats.active_exchange_instruments }}</strong>
+  </article>
+  <article class="metric">
+    <span>Доступные маршруты</span>
+    <strong class="positive">{{ multi_stats.eligible_routes }}</strong>
+  </article>
+  <article class="metric">
+    <span>Binance funding instruments</span>
+    <strong>{{ multi_stats.binance_funding_instruments }}</strong>
+  </article>
+  <article class="metric">
+    <span>Bybit funding instruments</span>
+    <strong>{{ multi_stats.bybit_funding_instruments }}</strong>
+  </article>
+  <article class="metric">
+    <span>Execution broker</span>
+    <strong>TIGER</strong>
+  </article>
+  <article class="metric">
+    <span>Подходящие активы</span>
     <strong class="positive">{{ stats.eligible_symbols }}</strong>
   </article>
   <article class="metric">
-    <span>Enabled assets</span>
+    <span>Включенные активы</span>
     <strong>{{ stats.enabled_symbols }}</strong>
   </article>
   <article class="metric">
-    <span>Rejected assets</span>
+    <span>Отклоненные активы</span>
     <strong class="negative">{{ stats.rejected_symbols }}</strong>
   </article>
   <article class="metric">
-    <span>Total Capital</span>
+    <span>Общий капитал</span>
     <strong>{{ stats.settings.total_capital|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Last import time</span>
-    <strong class="small-value">{{ stats.last_import_at or "Never" }}</strong>
+    <span>Последний импорт</span>
+    <strong class="small-value">{{ stats.last_import_at or "Никогда" }}</strong>
   </article>
 </section>
 
 <section class="metric-grid">
   <article class="metric">
-    <span>Spot Budget</span>
+    <span>Spot budget</span>
     <strong>{{ stats.settings.spot_budget|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Futures Margin Budget</span>
+    <span>Futures margin budget</span>
     <strong>{{ stats.settings.futures_margin_budget|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Free Reserve</span>
+    <span>Свободный резерв</span>
     <strong>{{ stats.settings.free_reserve|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Leverage</span>
+    <span>Плечо</span>
     <strong>{{ stats.settings.futures_leverage }}x</strong>
   </article>
   <article class="metric">
-    <span>Max Hedged Notional</span>
+    <span>Макс. hedged notional</span>
     <strong>{{ stats.settings.max_hedged_notional|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Fee Discount</span>
+    <span>Скидка на комиссии</span>
     <strong>{{ stats.settings.fee_discount_rate|percent }}%</strong>
   </article>
   <article class="metric">
-    <span>Effective Spot Taker</span>
+    <span>Effective spot taker</span>
     <strong>{{ stats.settings.effective_spot_taker_fee|percent }}%</strong>
   </article>
   <article class="metric">
-    <span>Effective Futures Taker</span>
+    <span>Effective futures taker</span>
     <strong>{{ stats.settings.effective_futures_taker_fee|percent }}%</strong>
   </article>
 </section>

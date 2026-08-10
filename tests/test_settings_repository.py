@@ -25,6 +25,11 @@ class FakeSettingsDb:
             "futures_taker_base_fee": Decimal("0.0005"),
             "fee_discount_rate": Decimal("0.45"),
             "default_execution_mode": ExecutionMode.MAKER.value,
+            "exit_negative_events_threshold": 3,
+            "exit_min_positive_persistence": Decimal("0.50"),
+            "exit_short_window_events": 3,
+            "watch_short_mean_threshold": Decimal("0.00005"),
+            "funding_trend_tolerance_rate": Decimal("0.00005"),
         }
 
     async def execute(self, query: str, *args: object) -> str:
@@ -42,6 +47,7 @@ async def test_settings_repository_gets_new_model() -> None:
     assert settings.futures_leverage == 2
     assert settings.max_futures_notional == Decimal("2800")
     assert settings.max_hedged_notional == Decimal("2400")
+    assert settings.exit_negative_events_threshold == 3
 
 
 @pytest.mark.asyncio
@@ -51,5 +57,6 @@ async def test_settings_repository_updates_base_fee_source_model() -> None:
 
     assert "spot_maker_base_fee" in db.executed_query
     assert "fee_discount_rate" in db.executed_query
+    assert "exit_negative_events_threshold" in db.executed_query
     assert "spot_maker_fee =" not in db.executed_query
     assert DEFAULT_TRADING_SETTINGS.fee_discount_rate in db.executed_args

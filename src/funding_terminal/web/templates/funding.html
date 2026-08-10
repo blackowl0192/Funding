@@ -1,16 +1,16 @@
 {% extends "base.html" %}
 
-{% block title %}Funding | Funding Arbitrage Terminal{% endblock %}
+{% block title %}Фандинг | Funding Arbitrage Terminal{% endblock %}
 
 {% block content %}
 <header class="page-header">
   <div>
-    <p class="eyebrow">Realized funding analytics</p>
-    <h1>Funding</h1>
+    <p class="eyebrow">Аналитика реализованного funding</p>
+    <h1>Фандинг</h1>
   </div>
   <form method="post" action="/funding/refresh"
         hx-post="/funding/refresh" hx-target="#funding-content" hx-swap="outerHTML">
-    <button class="button" type="submit">Refresh Funding Data</button>
+    <button class="button" type="submit">Обновить funding data</button>
   </form>
 </header>
 

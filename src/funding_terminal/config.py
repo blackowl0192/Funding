@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from funding_terminal.domain.enums import FeeDeductionAsset
 
 
 class Settings(BaseSettings):
@@ -18,6 +21,13 @@ class Settings(BaseSettings):
     binance_spot_base_url: str = "https://api.binance.com"
     binance_futures_base_url: str = "https://fapi.binance.com"
     binance_http_timeout_seconds: float = Field(default=10.0, gt=0)
+    bybit_base_url: str = "https://api.bybit.com"
+    bybit_http_timeout_seconds: float = Field(default=10.0, gt=0)
+    market_data_stale_seconds: int = Field(default=10, gt=0)
+    max_hedge_mismatch_rate: Decimal = Field(default=Decimal("0.001"), ge=0)
+    spot_fee_deduction_asset: FeeDeductionAsset = FeeDeductionAsset.BASE
+    adverse_basis_change_rate: Decimal = Field(default=Decimal("0.005"), ge=0)
+    marginal_net_return_rate: Decimal = Field(default=Decimal("0.001"), ge=0)
 
     import_max_rows: int = Field(default=1000, gt=0, le=50_000)
 
@@ -37,7 +47,7 @@ class Settings(BaseSettings):
             return "127.0.0.1"
         return value.strip()
 
-    @field_validator("binance_spot_base_url", "binance_futures_base_url")
+    @field_validator("binance_spot_base_url", "binance_futures_base_url", "bybit_base_url")
     @classmethod
     def trim_url(cls, value: str) -> str:
         return value.rstrip("/")
@@ -68,4 +78,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-

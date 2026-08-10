@@ -1,0 +1,596 @@
+{% extends "base.html" %}
+
+{% block title %}Маршрут {{ route.id }} | Funding Arbitrage Terminal{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div>
+    <p class="eyebrow">Детали market route</p>
+    <h1>{{ route.base_asset }} {{ route.spot_exchange.value }} Spot -> {{ route.futures_exchange.value }} Perpetual</h1>
+  </div>
+  <div class="header-actions">
+    <a class="button secondary" href="/routes">Маршруты</a>
+  </div>
+</header>
+
+{% if error %}
+  <div class="alert error">{{ error }}</div>
+{% endif %}
+
+<section class="summary-strip">
+  <div>
+    <span>Spot venue</span>
+    <strong>{{ route.spot_exchange.value }}</strong>
+  </div>
+  <div>
+    <span>Futures venue</span>
+    <strong>{{ route.futures_exchange.value }}</strong>
+  </div>
+  <div>
+    <span>Basis по top-of-book</span>
+    <strong>{{ market.entry_basis_rate|rate if market else "-" }}</strong>
+  </div>
+  <div>
+    <span>Текущий funding</span>
+    <strong>{{ funding.current.last_funding_rate|rate if funding and funding.current else "-" }}</strong>
+  </div>
+  <div>
+    <span>Статус market data</span>
+    <strong>{{ market.data_quality|status_ru if market else "Невалидно" }}</strong>
+  </div>
+</section>
+
+{% if funding_assessment_error %}
+  <div class="alert error">{{ funding_assessment_error }}</div>
+{% endif %}
+
+{% if funding_assessment %}
+  {% set hold = funding_assessment %}
+<section class="panel">
+  <div class="section-header">
+    <h2>Состояние фандинга</h2>
+    <span class="muted">Источник: {{ route.funding_exchange.value }} {{ route.futures_symbol }}</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Метрика</th>
+          <th>Значение</th>
+          <th>События</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Текущий фандинг</td><td class="mono">{{ hold.latest_funding_rate|rate }}</td><td>-</td></tr>
+        <tr><td>Средний последних 3 выплат</td><td class="mono">{{ hold.metrics_3.mean_funding_rate|rate }}</td><td>{{ hold.metrics_3.event_count }}</td></tr>
+        <tr><td>Средний последних 6 выплат</td><td class="mono">{{ hold.metrics_6.mean_funding_rate|rate }}</td><td>{{ hold.metrics_6.event_count }}</td></tr>
+        <tr><td>Средний последних 12 выплат</td><td class="mono">{{ hold.metrics_12.mean_funding_rate|rate }}</td><td>{{ hold.metrics_12.event_count }}</td></tr>
+        <tr><td>Средний за 7 дней</td><td class="mono">{{ hold.metrics_7d.mean_funding_rate|rate }}</td><td>{{ hold.metrics_7d.event_count }}</td></tr>
+        <tr><td>Средний за 14 дней</td><td class="mono">{{ hold.metrics_14d.mean_funding_rate|rate }}</td><td>{{ hold.metrics_14d.event_count }}</td></tr>
+        <tr><td>Доля положительных выплат 3/6/12</td><td class="mono">{{ hold.persistence_3|ratio }} / {{ hold.persistence_6|ratio }} / {{ hold.persistence_12|ratio }}</td><td>-</td></tr>
+        <tr><td>Доля положительных выплат 7д/14д</td><td class="mono">{{ hold.persistence_7d|ratio }} / {{ hold.persistence_14d|ratio }}</td><td>-</td></tr>
+        <tr><td>Последовательных отрицательных выплат</td><td class="mono">{{ hold.consecutive_negative_events }}</td><td>-</td></tr>
+        <tr><td>Длительность отрицательного режима</td><td class="mono">{{ hold.negative_duration_hours|hours }}</td><td>{{ hold.negative_regime_started_at|utc if hold.negative_regime_started_at else "-" }}</td></tr>
+        <tr><td>Тренд</td><td>{{ hold.funding_trend|status_ru }}</td><td>-</td></tr>
+        <tr><td>Режим фандинга</td><td>{{ hold.funding_regime|status_ru }}</td><td>-</td></tr>
+        <tr><td>Качество данных</td><td>{{ hold.data_quality|status_ru }}</td><td>-</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Оценка удержания</h2>
+    <span class="muted">Сигнал к анализу, не торговая команда</span>
+  </div>
+  <section class="summary-strip">
+    <div>
+      <span>Статус</span>
+      <strong>{{ hold.status|status_ru }}</strong>
+    </div>
+    <div>
+      <span>Среднее короткого окна</span>
+      <strong class="mono">{{ hold.short_mean|rate }}</strong>
+    </div>
+    <div>
+      <span>Среднее среднего окна</span>
+      <strong class="mono">{{ hold.medium_mean|rate }}</strong>
+    </div>
+    <div>
+      <span>Среднее длинного окна</span>
+      <strong class="mono">{{ hold.long_mean|rate }}</strong>
+    </div>
+  </section>
+  <ul class="assumption-list">
+    {% for reason in hold.reason_codes %}
+      <li>{{ reason|reason_ru }}</li>
+    {% endfor %}
+  </ul>
+  {% for warning in hold.warnings %}
+    <div class="alert error">{{ warning|text_ru }}</div>
+  {% endfor %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Период</th>
+          <th>Будущий funding</th>
+          <th>Будущий эффект basis</th>
+          <th>Будущие комиссии выхода</th>
+          <th>Доп. результат удержания</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in [hold.hold_value_1d, hold.hold_value_3d, hold.hold_value_7d] %}
+          <tr>
+            <td>{{ item.horizon_days|decimal }} дн.</td>
+            <td class="mono">{{ item.expected_future_funding|money }}</td>
+            <td class="mono">{{ item.expected_future_basis_effect|money }}</td>
+            <td class="mono">{{ item.expected_future_exit_costs|money }}</td>
+            <td class="mono {% if item.incremental_hold_value > 0 %}positive{% elif item.incremental_hold_value < 0 %}negative{% endif %}">{{ item.incremental_hold_value|money }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <form class="filters" method="post" action="/routes/{{ route.id }}/exit-preview">
+    <input type="hidden" name="spot_budget" value="{{ spot_budget }}">
+    <input type="hidden" name="leverage" value="{{ leverage }}">
+    <input type="hidden" name="execution_mode" value="{{ execution_mode }}">
+    <input type="hidden" name="fee_deduction_asset" value="{{ fee_deduction_asset }}">
+    <button class="button secondary" type="submit">Рассчитать выход сейчас</button>
+  </form>
+</section>
+{% endif %}
+
+{% if exit_preview %}
+<section class="panel">
+  <div class="section-header">
+    <h2>Предварительный расчет выхода</h2>
+    <span class="muted">Spot продается по BID, Futures short закрывается покупкой по ASK</span>
+  </div>
+  {% for warning in exit_preview.warnings %}
+    <div class="alert error">{{ warning|text_ru }}</div>
+  {% endfor %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Поле</th>
+          <th>Значение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>VWAP продажи Spot</td><td class="mono">{{ exit_preview.spot_exit.vwap_price|price }}</td></tr>
+        <tr><td>VWAP покупки Futures</td><td class="mono">{{ exit_preview.futures_exit.vwap_price|price }}</td></tr>
+        <tr><td>Текущий exit basis</td><td class="mono">{{ exit_preview.current_exit_basis_rate|rate }}</td></tr>
+        <tr><td>Spot PnL</td><td class="mono">{{ exit_preview.spot_pnl|money }}</td></tr>
+        <tr><td>Futures PnL</td><td class="mono">{{ exit_preview.futures_pnl|money }}</td></tr>
+        <tr><td>Расчетный фандинг с момента входа</td><td class="mono">{{ exit_preview.estimated_funding_since_entry|money }}</td></tr>
+        <tr><td>Комиссии выхода</td><td class="mono">{{ exit_preview.exit_fees|money }}</td></tr>
+        <tr><td>Оценка результата закрытия</td><td class="mono {% if exit_preview.estimated_close_result > 0 %}positive{% elif exit_preview.estimated_close_result < 0 %}negative{% endif %}">{{ exit_preview.estimated_close_result|money }}</td></tr>
+        <tr><td>Возраст market data</td><td class="mono">{{ exit_preview.market_data_age_seconds|seconds }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Текущий рынок</h2>
+    <span class="muted">Taker-вход использует Spot ASK и Futures BID</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Нога</th>
+          <th>Биржа</th>
+          <th>Символ</th>
+          <th>Bid</th>
+          <th>Ask</th>
+          <th>Спред</th>
+          <th>Возраст</th>
+          <th>Снимок</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Spot</td>
+          <td>{{ route.spot_exchange.value }}</td>
+          <td class="mono">{{ route.spot_symbol }}</td>
+          <td class="mono">{{ market.spot_bid|price if market else "-" }}</td>
+          <td class="mono">{{ market.spot_ask|price if market else "-" }}</td>
+          <td class="mono">{{ market.spot_spread_rate|rate if market else "-" }}</td>
+          <td class="mono">{{ market.spot_quote_age_seconds|seconds if market else "-" }}</td>
+          <td class="mono">{{ market.captured_at|utc if market else "-" }}</td>
+        </tr>
+        <tr>
+          <td>Futures</td>
+          <td>{{ route.futures_exchange.value }}</td>
+          <td class="mono">{{ route.futures_symbol }}</td>
+          <td class="mono">{{ market.futures_bid|price if market else "-" }}</td>
+          <td class="mono">{{ market.futures_ask|price if market else "-" }}</td>
+          <td class="mono">{{ market.futures_spread_rate|rate if market else "-" }}</td>
+          <td class="mono">{{ market.futures_quote_age_seconds|seconds if market else "-" }}</td>
+          <td class="mono">{{ market.captured_at|utc if market else "-" }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Симулятор исполнения</h2>
+    <span class="muted">Предварительный расчет стакана, без сделки</span>
+  </div>
+  <form class="filters" method="post" action="/routes/{{ route.id }}/analyze">
+    <input name="spot_budget" value="{{ spot_budget }}" aria-label="Spot budget">
+    <button class="button" type="submit">Анализировать стаканы</button>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Hedge и капитал</h2>
+    <span class="muted">Spot budget, futures margin, futures notional</span>
+  </div>
+  <form class="filters" method="post" action="/routes/{{ route.id }}/size">
+    <input name="spot_budget" value="{{ spot_budget }}" aria-label="Spot budget">
+    <select name="leverage" aria-label="Futures leverage">
+      {% for item in ["1", "2"] %}
+        <option value="{{ item }}" {% if leverage == item %}selected{% endif %}>{{ item }}x</option>
+      {% endfor %}
+    </select>
+    <select name="execution_mode" aria-label="Execution mode">
+      {% for item in ["TAKER", "MAKER"] %}
+        <option value="{{ item }}" {% if execution_mode == item %}selected{% endif %}>{{ item }}</option>
+      {% endfor %}
+    </select>
+    <select name="fee_deduction_asset" aria-label="Spot fee deduction">
+      {% for item in ["BASE", "QUOTE"] %}
+        <option value="{{ item }}" {% if fee_deduction_asset == item %}selected{% endif %}>Комиссия {{ item }}</option>
+      {% endfor %}
+    </select>
+    <button class="button" type="submit">Рассчитать позицию</button>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Экономика сделки</h2>
+    <span class="muted">Ожидаемый результат после funding, basis PnL и комиссий</span>
+  </div>
+  <form class="filters economics-filters" method="post" action="/routes/{{ route.id }}/economics">
+    <input type="hidden" name="spot_budget" value="{{ spot_budget }}">
+    <input type="hidden" name="leverage" value="{{ leverage }}">
+    <input type="hidden" name="execution_mode" value="{{ execution_mode }}">
+    <input type="hidden" name="fee_deduction_asset" value="{{ fee_deduction_asset }}">
+    <select name="holding_days" aria-label="Период удержания">
+      {% for item in standard_holding_days %}
+        <option value="{{ item }}" {% if holding_days == item %}selected{% endif %}>{{ item }} дн.</option>
+      {% endfor %}
+      <option value="custom" {% if holding_days == "custom" %}selected{% endif %}>Свой период</option>
+    </select>
+    <input name="custom_holding_days" value="{{ custom_holding_days }}" placeholder="Дней" aria-label="Свой период, дней">
+    <select name="funding_scenario" aria-label="Сценарий funding">
+      {% for item in ["BASE", "CONSERVATIVE"] %}
+        <option value="{{ item }}" {% if funding_scenario == item %}selected{% endif %}>{{ item|funding_scenario_ru }}</option>
+      {% endfor %}
+    </select>
+    <select name="basis_scenario" aria-label="Сценарий basis">
+      {% for item in ["CONVERGENCE", "UNCHANGED", "ADVERSE"] %}
+        <option value="{{ item }}" {% if basis_scenario == item %}selected{% endif %}>{{ item|basis_scenario_ru }}</option>
+      {% endfor %}
+    </select>
+    <input name="adverse_basis_change_percent" value="{{ adverse_basis_change_percent }}" aria-label="Неблагоприятное изменение basis, %" placeholder="Adverse basis, %">
+    <button class="button" type="submit">Рассчитать экономику</button>
+  </form>
+</section>
+
+{% if economics %}
+  {% set econ = economics.economics.selected %}
+<section class="summary-strip">
+  <div>
+    <span>Доход</span>
+    <strong class="{% if econ.funding_income > 0 %}positive{% elif econ.funding_income < 0 %}negative{% endif %}">{{ econ.funding_income|money }}</strong>
+  </div>
+  <div>
+    <span>Результат базиса</span>
+    <strong class="{% if econ.basis_pnl > 0 %}positive{% elif econ.basis_pnl < 0 %}negative{% endif %}">{{ econ.basis_pnl|money }}</strong>
+  </div>
+  <div>
+    <span>Комиссии</span>
+    <strong class="negative">{{ econ.total_fees|money }}</strong>
+  </div>
+  <div>
+    <span>Итог</span>
+    <strong class="{% if econ.net_result > 0 %}positive{% elif econ.net_result < 0 %}negative{% endif %}">{{ econ.net_result|money }}</strong>
+  </div>
+  <div>
+    <span>Статус</span>
+    <strong>{{ econ.status|status_ru }}</strong>
+  </div>
+</section>
+
+{% for warning in economics.economics.warnings %}
+  <div class="alert error">{{ warning|text_ru }}</div>
+{% endfor %}
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Расчет экономики</h2>
+    <span class="muted">Источник funding: {{ route.funding_exchange.value }} {{ route.futures_symbol }}</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Группа</th>
+          <th>Поле</th>
+          <th>Значение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Доход</td><td>Сценарий funding</td><td>{{ econ.funding_scenario|funding_scenario_ru }}</td></tr>
+        <tr><td>Доход</td><td>Funding rate за событие</td><td class="mono">{{ econ.funding_rate_per_event|rate }}</td></tr>
+        <tr><td>Доход</td><td>Ожидаемые события</td><td class="mono">{{ econ.expected_events|decimal }}</td></tr>
+        <tr><td>Доход</td><td>Суммарный funding rate</td><td class="mono">{{ econ.expected_funding_rate_total|rate }}</td></tr>
+        <tr><td>Доход</td><td>Ожидаемый funding income</td><td class="mono">{{ econ.funding_income|money }}</td></tr>
+        <tr><td>Basis</td><td>Сценарий basis</td><td>{{ econ.basis_scenario|basis_scenario_ru }}</td></tr>
+        <tr><td>Basis</td><td>Entry basis</td><td class="mono">{{ econ.entry_basis_rate|rate }}</td></tr>
+        <tr><td>Basis</td><td>Exit basis</td><td class="mono">{{ econ.exit_basis_rate|rate }}</td></tr>
+        <tr><td>Basis</td><td>Basis PnL</td><td class="mono">{{ econ.basis_pnl|money }}</td></tr>
+        <tr><td>Комиссии</td><td>Spot entry fee</td><td class="mono">{{ econ.spot_entry_fee|money }}</td></tr>
+        <tr><td>Комиссии</td><td>Futures entry fee</td><td class="mono">{{ econ.futures_entry_fee|money }}</td></tr>
+        <tr><td>Комиссии</td><td>Spot exit fee estimate</td><td class="mono">{{ econ.spot_exit_fee|money }}</td></tr>
+        <tr><td>Комиссии</td><td>Futures exit fee estimate</td><td class="mono">{{ econ.futures_exit_fee|money }}</td></tr>
+        <tr><td>Итог</td><td>Expected net result</td><td class="mono">{{ econ.net_result|money }}</td></tr>
+        <tr><td>Итог</td><td>Return on used capital</td><td class="mono">{{ econ.return_on_used_capital|rate }}</td></tr>
+        <tr><td>Итог</td><td>Return on total capital</td><td class="mono">{{ econ.return_on_total_capital|rate }}</td></tr>
+        <tr><td>Итог</td><td>Доходность funding</td><td class="mono">{{ econ.funding_yield_rate|rate }}</td></tr>
+        <tr><td>Итог</td><td>Fee drag</td><td class="mono">{{ econ.fee_drag_rate|rate }}</td></tr>
+        <tr><td>Итог</td><td>Basis contribution</td><td class="mono">{{ econ.basis_contribution_rate|rate }}</td></tr>
+        <tr><td>Итог</td><td>Break-even, дней</td><td class="mono">{{ econ.break_even_days|decimal if econ.break_even_days is not none else "-" }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Сравнение периодов</h2>
+    <span class="muted">BASE funding + basis без изменения</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Период</th>
+          <th>Funding</th>
+          <th>Basis PnL</th>
+          <th>Комиссии</th>
+          <th>Итог</th>
+          <th>Return on used capital</th>
+          <th>Статус</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in economics.economics.comparison %}
+          <tr>
+            <td>{{ item.holding_days|decimal }} дн.</td>
+            <td class="mono">{{ item.funding_income|money }}</td>
+            <td class="mono">{{ item.basis_pnl|money }}</td>
+            <td class="mono">{{ item.total_fees|money }}</td>
+            <td class="mono {% if item.net_result > 0 %}positive{% elif item.net_result < 0 %}negative{% endif %}">{{ item.net_result|money }}</td>
+            <td class="mono">{{ item.return_on_used_capital|rate }}</td>
+            <td>{{ item.status|status_ru }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Допущения</h2>
+    <span class="muted">Spread и slippage уже включены во входной VWAP</span>
+  </div>
+  <ul class="assumption-list">
+    {% for assumption in econ.assumptions %}
+      <li>{{ assumption|text_ru }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if sizing %}
+  {% set result = sizing.result %}
+<section class="summary-strip">
+  <div>
+    <span>Статус sizing</span>
+    <strong>{{ result.status|status_ru }}</strong>
+  </div>
+  <div>
+    <span>Net spot qty</span>
+    <strong>{{ result.net_spot_base_quantity|price }}</strong>
+  </div>
+  <div>
+    <span>Futures short qty</span>
+    <strong>{{ result.futures_quantity|price }}</strong>
+  </div>
+  <div>
+    <span>Hedge ratio</span>
+    <strong>{{ result.hedge_ratio|price }}</strong>
+  </div>
+  <div>
+    <span>Mismatch</span>
+    <strong>{{ result.delta_mismatch_rate|rate }}</strong>
+  </div>
+</section>
+
+{% for warning in result.warnings %}
+  <div class="alert error">{{ warning|text_ru }}</div>
+{% endfor %}
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Результат sizing</h2>
+    <span class="muted">Без исполнения сделки</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Группа</th>
+          <th>Поле</th>
+          <th>Значение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>SPOT</td><td>Биржа</td><td>{{ result.spot_exchange.value }}</td></tr>
+        <tr><td>SPOT</td><td>Запрошенный spot budget</td><td class="mono">{{ result.spot_budget_requested|money }}</td></tr>
+        <tr><td>SPOT</td><td>Доступный spot budget</td><td class="mono">{{ result.spot_budget_available|money }}</td></tr>
+        <tr><td>SPOT</td><td>Использовано quote</td><td class="mono">{{ result.spot_quote_used|money }}</td></tr>
+        <tr><td>SPOT</td><td>Gross base quantity</td><td class="mono">{{ result.gross_spot_base_quantity|price }}</td></tr>
+        <tr><td>SPOT</td><td>Spot fee</td><td class="mono">{{ result.spot_fee|price }} {{ result.spot_fee_asset.value }}</td></tr>
+        <tr><td>SPOT</td><td>Net base quantity</td><td class="mono">{{ result.net_spot_base_quantity|price }}</td></tr>
+        <tr><td>FUTURES</td><td>Биржа</td><td>{{ result.futures_exchange.value }}</td></tr>
+        <tr><td>FUTURES</td><td>Short quantity</td><td class="mono">{{ result.futures_quantity|price }}</td></tr>
+        <tr><td>FUTURES</td><td>Futures notional</td><td class="mono">{{ result.futures_notional|money }}</td></tr>
+        <tr><td>FUTURES</td><td>Требуемая futures margin</td><td class="mono">{{ result.futures_margin_required|money }}</td></tr>
+        <tr><td>FUTURES</td><td>Доступная futures margin</td><td class="mono">{{ result.futures_margin_available|money }}</td></tr>
+        <tr><td>FUTURES</td><td>Остаток futures margin</td><td class="mono">{{ result.futures_margin_remaining|money }}</td></tr>
+        <tr><td>FUTURES</td><td>Плечо</td><td>{{ result.leverage }}x</td></tr>
+        <tr><td>HEDGE</td><td>Delta base</td><td class="mono">{{ result.delta_base|price }}</td></tr>
+        <tr><td>HEDGE</td><td>Delta notional</td><td class="mono">{{ result.delta_notional|money }}</td></tr>
+        <tr><td>HEDGE</td><td>Delta mismatch</td><td class="mono">{{ result.delta_mismatch_rate|rate }}</td></tr>
+        <tr><td>CAPITAL</td><td>Spot capital used</td><td class="mono">{{ result.capital_used_spot|money }}</td></tr>
+        <tr><td>CAPITAL</td><td>Futures capital used</td><td class="mono">{{ result.capital_used_futures|money }}</td></tr>
+        <tr><td>CAPITAL</td><td>Total capital used</td><td class="mono">{{ result.total_capital_used|money }}</td></tr>
+        <tr><td>CAPITAL</td><td>Spot free capital</td><td class="mono">{{ result.spot_free_capital|money }}</td></tr>
+        <tr><td>CAPITAL</td><td>Futures free capital</td><td class="mono">{{ result.futures_free_capital|money }}</td></tr>
+        <tr><td>CAPITAL</td><td>Полностью fillable</td><td>{{ result.fully_fillable|yes_no_ru }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if analysis %}
+<section class="summary-strip">
+  <div>
+    <span>Executable VWAP basis</span>
+    <strong>{{ analysis.executable_vwap_basis_rate|rate }}</strong>
+  </div>
+  <div>
+    <span>Spot slippage</span>
+    <strong>{{ analysis.spot_estimate.slippage_rate|rate }}</strong>
+  </div>
+  <div>
+    <span>Futures slippage</span>
+    <strong>{{ analysis.futures_estimate.slippage_rate|rate }}</strong>
+  </div>
+  <div>
+    <span>Spot fillable</span>
+    <strong>{{ analysis.spot_estimate.fully_fillable|yes_no_ru }}</strong>
+  </div>
+  <div>
+    <span>Futures fillable</span>
+    <strong>{{ analysis.futures_estimate.fully_fillable|yes_no_ru }}</strong>
+  </div>
+</section>
+
+{% if not analysis.spot_estimate.fully_fillable or not analysis.futures_estimate.fully_fillable %}
+  <div class="alert error">Недостаточная видимая глубина стакана для выбранного размера.</div>
+{% endif %}
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Результаты VWAP</h2>
+    <span class="muted">Данные стакана не сохраняются в БД</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Нога</th>
+          <th>Сторона</th>
+          <th>Best price</th>
+          <th>VWAP</th>
+          <th>Base qty</th>
+          <th>Quote used</th>
+          <th>Slippage</th>
+          <th>Уровни</th>
+          <th>Fillable</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Spot</td>
+          <td>BUY</td>
+          <td class="mono">{{ analysis.spot_estimate.best_price|price }}</td>
+          <td class="mono">{{ analysis.spot_estimate.vwap_price|price }}</td>
+          <td class="mono">{{ analysis.spot_estimate.filled_base_quantity|price }}</td>
+          <td class="mono">{{ analysis.spot_estimate.quote_used|money }}</td>
+          <td class="mono">{{ analysis.spot_estimate.slippage_rate|rate }}</td>
+          <td>{{ analysis.spot_estimate.levels_consumed }}</td>
+          <td>{{ analysis.spot_estimate.fully_fillable|yes_no_ru }}</td>
+        </tr>
+        <tr>
+          <td>Futures</td>
+          <td>SHORT</td>
+          <td class="mono">{{ analysis.futures_estimate.best_price|price }}</td>
+          <td class="mono">{{ analysis.futures_estimate.vwap_price|price }}</td>
+          <td class="mono">{{ analysis.futures_estimate.filled_base_quantity|price }}</td>
+          <td class="mono">{{ analysis.futures_estimate.quote_used|money }}</td>
+          <td class="mono">{{ analysis.futures_estimate.slippage_rate|rate }}</td>
+          <td>{{ analysis.futures_estimate.levels_consumed }}</td>
+          <td>{{ analysis.futures_estimate.fully_fillable|yes_no_ru }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Глубина котировок</h2>
+    <span class="muted">Глубина в пределах 0.10%, 0.25%, 0.50%</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Нога</th>
+          <th>Best level</th>
+          <th>0.10%</th>
+          <th>0.25%</th>
+          <th>0.50%</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Spot asks</td>
+          <td class="mono">{{ analysis.spot_depth.best_level_quote_depth|money }}</td>
+          <td class="mono">{{ analysis.spot_depth.quote_depth_10bps|money }}</td>
+          <td class="mono">{{ analysis.spot_depth.quote_depth_25bps|money }}</td>
+          <td class="mono">{{ analysis.spot_depth.quote_depth_50bps|money }}</td>
+        </tr>
+        <tr>
+          <td>Futures bids</td>
+          <td class="mono">{{ analysis.futures_depth.best_level_quote_depth|money }}</td>
+          <td class="mono">{{ analysis.futures_depth.quote_depth_10bps|money }}</td>
+          <td class="mono">{{ analysis.futures_depth.quote_depth_25bps|money }}</td>
+          <td class="mono">{{ analysis.futures_depth.quote_depth_50bps|money }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

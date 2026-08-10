@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "funding-arbitrage-terminal"
 version = "0.1.0"
-description = "Local analytics terminal for Binance spot plus USDT-M perpetual universe research."
+description = "Local analytics terminal for multi-exchange spot plus USDT perpetual funding research."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
@@ -56,4 +56,3 @@ check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true
-

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import uvicorn
@@ -10,10 +11,25 @@ import uvicorn
 from funding_terminal.config import Settings, get_settings
 from funding_terminal.db.database import Database
 from funding_terminal.db.migrations import MigrationRunner
+from funding_terminal.domain.enums import (
+    BasisScenario,
+    Exchange,
+    ExecutionBroker,
+    ExecutionMode,
+    FeeDeductionAsset,
+    FundingScenario,
+)
 from funding_terminal.domain.errors import FundingTerminalError
 from funding_terminal.domain.models import DashboardStats, TradingSettings
 from funding_terminal.exchange.binance.client import BinancePublicClient
+from funding_terminal.exchange.registry import ExchangeAdapterRegistry, build_exchange_registry
 from funding_terminal.main import setup_logging
+from funding_terminal.repositories.exchange_repository import (
+    CapitalAllocationRepository,
+    ExchangeInstrumentRepository,
+    FeeScheduleRepository,
+    StrategyRouteRepository,
+)
 from funding_terminal.repositories.funding_repository import (
     FundingCurrentRepository,
     FundingEventRepository,
@@ -21,18 +37,48 @@ from funding_terminal.repositories.funding_repository import (
     FundingSyncRepository,
 )
 from funding_terminal.repositories.import_repository import ImportRepository
+from funding_terminal.repositories.market_repository import (
+    MarketQuoteRepository,
+    RouteMarketSnapshotRepository,
+)
 from funding_terminal.repositories.settings_repository import SettingsRepository
 from funding_terminal.repositories.symbol_repository import SymbolRepository
+from funding_terminal.services.exchange_service import (
+    InstrumentSyncService,
+    RouteGenerationService,
+    format_availability_lines,
+    format_route_lines,
+)
+from funding_terminal.services.funding_persistence_service import (
+    FundingPersistenceService,
+    format_funding_persistence_lines,
+)
 from funding_terminal.services.funding_service import (
-    FundingAnalyticsService,
-    FundingCurrentService,
-    FundingHistoryService,
     FundingReportService,
-    FundingSyncService,
+    MultiExchangeFundingSyncService,
     format_funding_report_lines,
 )
+from funding_terminal.services.hedge_sizing_service import (
+    HedgeSizingService,
+    format_hedge_sizing_lines,
+)
 from funding_terminal.services.import_service import ImportService
+from funding_terminal.services.market_service import (
+    MarketDataService,
+    MarketWorkflowService,
+    OrderBookService,
+    RouteMarketService,
+    format_market_status_lines,
+    format_market_sync_lines,
+    format_order_book_analysis_lines,
+    format_route_market_lines,
+    load_market_status,
+)
 from funding_terminal.services.settings_service import format_decimal
+from funding_terminal.services.strategy_economics_service import (
+    StrategyEconomicsService,
+    format_strategy_economics_lines,
+)
 from funding_terminal.services.universe_service import UniverseService
 
 
@@ -73,25 +119,103 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("migrate")
     subparsers.add_parser("check-db")
     subparsers.add_parser("check-binance")
+    subparsers.add_parser("check-bybit")
     import_parser = subparsers.add_parser("import-universe")
     import_parser.add_argument("path")
     subparsers.add_parser("refresh-universe")
     subparsers.add_parser("status")
+    sync_instruments_parser = subparsers.add_parser("sync-instruments")
+    sync_instruments_parser.add_argument("--exchange", action="append", choices=_exchange_choices())
+    sync_instruments_parser.add_argument("--all", action="store_true")
+    routes_parser = subparsers.add_parser("routes")
+    routes_parser.add_argument("--symbol", default="")
+    routes_parser.add_argument("--spot-exchange", choices=_exchange_choices(), default="")
+    routes_parser.add_argument("--futures-exchange", choices=_exchange_choices(), default="")
+    routes_parser.add_argument("--no-generate", action="store_true")
     sync_funding_parser = subparsers.add_parser("sync-funding")
     sync_funding_parser.add_argument("--days", type=int, default=30)
     sync_funding_parser.add_argument("--symbols", default="")
     sync_funding_parser.add_argument("--current-only", action="store_true")
     sync_funding_parser.add_argument("--history-only", action="store_true")
-    subparsers.add_parser("funding-status")
+    sync_funding_parser.add_argument("--exchange", action="append", choices=_exchange_choices())
+    sync_funding_parser.add_argument("--all-exchanges", action="store_true")
+    funding_status_parser = subparsers.add_parser("funding-status")
+    funding_status_parser.add_argument("--exchange", action="append", choices=_exchange_choices())
     funding_report_parser = subparsers.add_parser("funding-report")
     funding_report_parser.add_argument("--window", type=int, choices=[7, 14, 30], default=14)
     funding_report_parser.add_argument("--limit", type=int, default=20)
+    funding_report_parser.add_argument("--exchange", choices=_exchange_choices(), default="")
     funding_report_parser.add_argument(
         "--sort",
         choices=["stability", "mean", "cumulative"],
         default="stability",
     )
+    funding_health_parser = subparsers.add_parser("funding-health")
+    funding_health_parser.add_argument("route_id", type=int)
+    funding_health_parser.add_argument("--futures-notional", default="0")
+    funding_health_parser.add_argument("--exit-fees", default="0")
+    sync_market_parser = subparsers.add_parser("sync-market")
+    sync_market_parser.add_argument("--exchange", action="append", choices=_exchange_choices())
+    sync_market_parser.add_argument("--all", action="store_true")
+    subparsers.add_parser("market-status")
+    route_market_parser = subparsers.add_parser("route-market")
+    route_market_parser.add_argument("--symbol", default="")
+    route_market_parser.add_argument("--limit", type=int, default=20)
+    route_market_parser.add_argument("--sort", choices=["basis", "age", "base"], default="basis")
+    analyze_route_parser = subparsers.add_parser("analyze-route")
+    analyze_route_parser.add_argument("route_id", type=int)
+    analyze_route_parser.add_argument("--spot-budget", default="2000")
+    analyze_route_parser.add_argument("--limit", type=int, default=100)
+    size_route_parser = subparsers.add_parser("size-route")
+    size_route_parser.add_argument("route_id", type=int)
+    size_route_parser.add_argument("--spot-budget", default="2000")
+    size_route_parser.add_argument("--leverage", type=int, choices=[1, 2], default=None)
+    size_route_parser.add_argument(
+        "--execution-mode",
+        choices=[ExecutionMode.MAKER.value, ExecutionMode.TAKER.value],
+        default=ExecutionMode.TAKER.value,
+    )
+    size_route_parser.add_argument(
+        "--fee-deduction-asset",
+        choices=[FeeDeductionAsset.BASE.value, FeeDeductionAsset.QUOTE.value],
+        default="",
+    )
+    size_route_parser.add_argument("--limit", type=int, default=100)
+    economics_parser = subparsers.add_parser("economics")
+    economics_parser.add_argument("route_id", type=int)
+    economics_parser.add_argument("--spot-budget", default="2000")
+    economics_parser.add_argument("--leverage", type=int, choices=[1, 2], default=2)
+    economics_parser.add_argument("--days", default="7")
+    economics_parser.add_argument(
+        "--funding-scenario",
+        choices=["base", "conservative"],
+        default="base",
+    )
+    economics_parser.add_argument(
+        "--basis-scenario",
+        choices=["convergence", "unchanged", "adverse"],
+        default="unchanged",
+    )
+    economics_parser.add_argument(
+        "--execution-mode",
+        choices=[ExecutionMode.MAKER.value, ExecutionMode.TAKER.value],
+        default=ExecutionMode.TAKER.value,
+    )
+    economics_parser.add_argument(
+        "--fee-deduction-asset",
+        choices=[FeeDeductionAsset.BASE.value, FeeDeductionAsset.QUOTE.value],
+        default="",
+    )
+    economics_parser.add_argument(
+        "--adverse-basis-change",
+        default="",
+        help="Adverse basis change as a decimal rate, for example 0.005 for 0.5%%.",
+    )
     return parser
+
+
+def _exchange_choices() -> list[str]:
+    return [exchange.value for exchange in Exchange]
 
 
 async def _check_run_database(settings: Settings) -> None:
@@ -120,9 +244,19 @@ async def _run_async(args: argparse.Namespace, settings: Settings) -> int:
         print(f"binance_futures: {'OK' if futures_ok else 'ERROR'}")
         return 0 if spot_ok and futures_ok else 1
 
+    if args.command == "check-bybit":
+        registry = build_exchange_registry(settings)
+        try:
+            ok = await registry.get(Exchange.BYBIT).health_check()
+        finally:
+            await registry.aclose()
+        print(f"bybit_public: {'OK' if ok else 'ERROR'}")
+        return 0 if ok else 1
+
     db = Database(settings.database_url)
     await db.connect()
     client = BinancePublicClient(settings)
+    registry = build_exchange_registry(settings, binance_client=client)
     try:
         if args.command == "check-db":
             ok = await db.health_check()
@@ -134,16 +268,34 @@ async def _run_async(args: argparse.Namespace, settings: Settings) -> int:
             entries = await UniverseService(SymbolRepository(db), client).refresh_universe()
             print(f"refreshed_symbols: {len(entries)}")
             return 0
+        if args.command == "sync-instruments":
+            return await _sync_instruments(db, registry, args)
+        if args.command == "routes":
+            return await _routes(db, args)
         if args.command == "sync-funding":
-            return await _sync_funding(db, client, args)
+            return await _sync_funding(db, registry, args)
         if args.command == "funding-status":
-            return await _funding_status(db)
+            return await _funding_status(db, args)
         if args.command == "funding-report":
             return await _funding_report(db, args)
+        if args.command == "funding-health":
+            return await _funding_health(db, registry, args)
+        if args.command == "sync-market":
+            return await _sync_market(db, registry, settings, args)
+        if args.command == "market-status":
+            return await _market_status(db)
+        if args.command == "route-market":
+            return await _route_market(db, args)
+        if args.command == "analyze-route":
+            return await _analyze_route(db, registry, args)
+        if args.command == "size-route":
+            return await _size_route(db, registry, settings, args)
+        if args.command == "economics":
+            return await _economics(db, registry, settings, args)
         if args.command == "status":
-            return await _status(db, client)
+            return await _status(db, registry, client)
     finally:
-        await client.aclose()
+        await registry.aclose()
         await db.close()
     return 1
 
@@ -179,9 +331,54 @@ def _read_import_file(path: Path) -> tuple[str, bytes]:
     return path.name, path.read_bytes()
 
 
+async def _sync_instruments(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    args: argparse.Namespace,
+) -> int:
+    exchanges = None if args.all else _parse_exchange_filters(args.exchange)
+    result = await InstrumentSyncService(
+        registry,
+        ExchangeInstrumentRepository(db),
+    ).sync_instruments(exchanges)
+    print(f"exchanges: {result.total_exchanges}")
+    print(f"success: {result.success}")
+    print(f"failed: {result.failed}")
+    print(f"instruments_upserted: {result.instruments_upserted}")
+    for item in result.results:
+        print(
+            f"{item.exchange.value}: spot={item.spot_count} "
+            f"perpetual={item.perpetual_count} upserted={item.upserted_count}"
+        )
+        if item.error:
+            print(f"error {item.exchange.value}: {item.error}")
+    return 0 if result.failed == 0 else 1
+
+
+async def _routes(db: Database, args: argparse.Namespace) -> int:
+    instrument_repo = ExchangeInstrumentRepository(db)
+    route_repo = StrategyRouteRepository(db)
+    if not args.no_generate:
+        generation = await RouteGenerationService(instrument_repo, route_repo).generate_routes()
+        print(f"routes_generated: {generation.total_routes}")
+        print(f"eligible_routes: {generation.eligible_routes}")
+    availability = await instrument_repo.availability_matrix()
+    for line in format_availability_lines(availability):
+        print(line)
+    routes = await route_repo.list_routes(
+        base_asset=args.symbol or None,
+        spot_exchange=_parse_optional_exchange(args.spot_exchange),
+        futures_exchange=_parse_optional_exchange(args.futures_exchange),
+        eligible_only=True,
+    )
+    for line in format_route_lines(routes):
+        print(line)
+    return 0
+
+
 async def _sync_funding(
     db: Database,
-    client: BinancePublicClient,
+    registry: ExchangeAdapterRegistry | None,
     args: argparse.Namespace,
 ) -> int:
     if args.current_only and args.history_only:
@@ -190,10 +387,14 @@ async def _sync_funding(
     if args.days < 1:
         print("error: --days must be positive", file=sys.stderr)
         return 2
-    service = _funding_sync_service(db, client)
+    if registry is None:
+        return 2
+    exchanges = _parse_funding_exchanges(args)
+    service = _funding_sync_service(db, registry)
     result = await service.sync_funding_universe(
         days=args.days,
         symbols=_parse_symbol_list(args.symbols),
+        exchanges=exchanges,
         current_only=args.current_only,
         history_only=args.history_only,
     )
@@ -209,12 +410,13 @@ async def _sync_funding(
     return 0 if result.failed == 0 else 1
 
 
-async def _funding_status(db: Database) -> int:
+async def _funding_status(db: Database, args: argparse.Namespace) -> int:
+    exchanges = _parse_exchange_filters(args.exchange)
     summary = await FundingReportService(
         SettingsRepository(db),
         FundingStatisticsRepository(db),
         FundingSyncRepository(db),
-    ).status_summary()
+    ).status_summary(exchanges=exchanges)
     print(f"tracked: {summary.tracked}")
     print(f"history_synced: {summary.history_synced}")
     print(f"failed: {summary.failed}")
@@ -232,21 +434,210 @@ async def _funding_report(db: Database, args: argparse.Namespace) -> int:
         settings_repo,
         FundingStatisticsRepository(db),
         FundingSyncRepository(db),
-    ).table_rows(window_days=args.window, sort=args.sort, direction="desc", limit=args.limit)
+    ).table_rows(
+        window_days=args.window,
+        sort=args.sort,
+        direction="desc",
+        limit=args.limit,
+        exchange=_parse_optional_exchange(args.exchange),
+    )
     for line in format_funding_report_lines(rows, quote_asset=settings.quote_asset):
         print(line)
     return 0
 
 
-def _funding_sync_service(db: Database, client: BinancePublicClient) -> FundingSyncService:
+async def _funding_health(
+    db: Database,
+    registry: ExchangeAdapterRegistry | None,
+    args: argparse.Namespace,
+) -> int:
+    try:
+        futures_notional = _non_negative_decimal(args.futures_notional, "--futures-notional")
+        exit_fees = _non_negative_decimal(args.exit_fees, "--exit-fees")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    computation = await FundingPersistenceService(
+        StrategyRouteRepository(db),
+        SettingsRepository(db),
+        FundingEventRepository(db),
+        FundingCurrentRepository(db),
+        FundingStatisticsRepository(db),
+        FeeScheduleRepository(db),
+        registry,
+    ).assess_route(
+        args.route_id,
+        futures_notional=futures_notional,
+        estimated_future_exit_costs=exit_fees,
+    )
+    for line in format_funding_persistence_lines(computation):
+        print(line)
+    return 0
+
+
+async def _sync_market(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+    args: argparse.Namespace,
+) -> int:
+    exchanges = None if args.all else _parse_exchange_filters(args.exchange)
+    workflow = MarketWorkflowService(
+        MarketDataService(registry, ExchangeInstrumentRepository(db), MarketQuoteRepository(db)),
+        RouteMarketService(
+            StrategyRouteRepository(db),
+            MarketQuoteRepository(db),
+            RouteMarketSnapshotRepository(db),
+            settings,
+        ),
+    )
+    result = await workflow.sync_and_rebuild(exchanges)
+    for line in format_market_sync_lines(result):
+        print(line)
+    return 0 if result.failed == 0 else 1
+
+
+async def _market_status(db: Database) -> int:
+    summary = await load_market_status(
+        MarketQuoteRepository(db),
+        RouteMarketSnapshotRepository(db),
+    )
+    for line in format_market_status_lines(summary):
+        print(line)
+    return 0
+
+
+async def _route_market(db: Database, args: argparse.Namespace) -> int:
+    if args.limit < 1:
+        print("error: --limit must be positive", file=sys.stderr)
+        return 2
+    rows = await RouteMarketSnapshotRepository(db).list_route_market_rows(
+        base_asset=args.symbol or None,
+        limit=args.limit,
+        sort=args.sort,
+    )
+    for line in format_route_market_lines(rows):
+        print(line)
+    return 0
+
+
+async def _analyze_route(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    args: argparse.Namespace,
+) -> int:
+    try:
+        spot_budget = _positive_decimal(args.spot_budget, "--spot-budget")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.limit < 1:
+        print("error: --limit must be positive", file=sys.stderr)
+        return 2
+    analysis = await OrderBookService(
+        registry,
+        StrategyRouteRepository(db),
+    ).analyze_route(args.route_id, spot_budget=spot_budget, limit=args.limit)
+    for line in format_order_book_analysis_lines(analysis):
+        print(line)
+    print("note: Preliminary execution preview - final hedge sizing is Stage 3.5.")
+    return 0
+
+
+async def _size_route(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+    args: argparse.Namespace,
+) -> int:
+    try:
+        spot_budget = _positive_decimal(args.spot_budget, "--spot-budget")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.limit < 1:
+        print("error: --limit must be positive", file=sys.stderr)
+        return 2
+    computation = await HedgeSizingService(
+        registry,
+        StrategyRouteRepository(db),
+        ExchangeInstrumentRepository(db),
+        CapitalAllocationRepository(db),
+        FeeScheduleRepository(db),
+        settings,
+    ).size_route(
+        args.route_id,
+        spot_budget=spot_budget,
+        leverage=args.leverage,
+        execution_mode=ExecutionMode(args.execution_mode),
+        fee_deduction_asset=(
+            FeeDeductionAsset(args.fee_deduction_asset)
+            if args.fee_deduction_asset
+            else None
+        ),
+        limit=args.limit,
+    )
+    for line in format_hedge_sizing_lines(computation):
+        print(line)
+    return 0
+
+
+async def _economics(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+    args: argparse.Namespace,
+) -> int:
+    try:
+        spot_budget = _positive_decimal(args.spot_budget, "--spot-budget")
+        holding_days = _positive_decimal(args.days, "--days")
+        adverse_basis_change = (
+            _non_negative_decimal(args.adverse_basis_change, "--adverse-basis-change")
+            if args.adverse_basis_change
+            else None
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    computation = await StrategyEconomicsService(
+        registry,
+        StrategyRouteRepository(db),
+        ExchangeInstrumentRepository(db),
+        CapitalAllocationRepository(db),
+        FeeScheduleRepository(db),
+        SettingsRepository(db),
+        FundingStatisticsRepository(db),
+        FundingSyncRepository(db),
+        settings,
+    ).calculate(
+        args.route_id,
+        spot_budget=spot_budget,
+        leverage=args.leverage,
+        holding_days=holding_days,
+        funding_scenario=FundingScenario(args.funding_scenario.upper()),
+        basis_scenario=BasisScenario(args.basis_scenario.upper()),
+        execution_mode=ExecutionMode(args.execution_mode),
+        fee_deduction_asset=(
+            FeeDeductionAsset(args.fee_deduction_asset)
+            if args.fee_deduction_asset
+            else None
+        ),
+        adverse_basis_change_rate=adverse_basis_change,
+    )
+    for line in format_strategy_economics_lines(computation):
+        print(line)
+    return 0
+
+
+def _funding_sync_service(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+) -> MultiExchangeFundingSyncService:
     events = FundingEventRepository(db)
     current = FundingCurrentRepository(db)
     statistics = FundingStatisticsRepository(db)
     sync_state = FundingSyncRepository(db)
-    analytics = FundingAnalyticsService(events, current, statistics)
-    history = FundingHistoryService(client, events, sync_state, analytics)
-    current_service = FundingCurrentService(client, current)
-    return FundingSyncService(sync_state, history, current_service)
+    return MultiExchangeFundingSyncService(sync_state, events, current, statistics, registry)
 
 
 def _parse_symbol_list(raw_symbols: str) -> tuple[str, ...]:
@@ -255,19 +646,77 @@ def _parse_symbol_list(raw_symbols: str) -> tuple[str, ...]:
     return tuple(symbol.strip().upper() for symbol in raw_symbols.split(",") if symbol.strip())
 
 
-async def _status(db: Database, client: BinancePublicClient) -> int:
+def _parse_exchange_filters(raw_exchanges: list[str] | None) -> tuple[Exchange, ...]:
+    if not raw_exchanges:
+        return ()
+    return tuple(Exchange(item.upper()) for item in raw_exchanges)
+
+
+def _parse_funding_exchanges(args: argparse.Namespace) -> tuple[Exchange, ...]:
+    if getattr(args, "all_exchanges", False):
+        return tuple(Exchange)
+    parsed = _parse_exchange_filters(getattr(args, "exchange", None))
+    return parsed or (Exchange.BINANCE,)
+
+
+def _parse_optional_exchange(value: str | None) -> Exchange | None:
+    if not value:
+        return None
+    return Exchange(value.upper())
+
+
+def _positive_decimal(value: str, label: str) -> Decimal:
+    try:
+        parsed = Decimal(value)
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{label} must be a decimal value") from exc
+    if parsed <= 0:
+        raise ValueError(f"{label} must be positive")
+    return parsed
+
+
+def _non_negative_decimal(value: str, label: str) -> Decimal:
+    try:
+        parsed = Decimal(value)
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{label} must be a decimal value") from exc
+    if parsed < 0:
+        raise ValueError(f"{label} must be non-negative")
+    return parsed
+
+
+async def _status(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    client: BinancePublicClient,
+) -> int:
     settings_repo = SettingsRepository(db)
     symbol_repo = SymbolRepository(db)
     trading_settings = await settings_repo.get()
     stats = await symbol_repo.dashboard_stats(trading_settings)
-    database_ok, spot_ok, futures_ok = await asyncio.gather(
+    exchange_stats = await ExchangeInstrumentRepository(db).dashboard_stats()
+    fee_schedules = await FeeScheduleRepository(db).list_schedules()
+    allocations = await CapitalAllocationRepository(db).list_allocations()
+    database_ok, spot_ok, futures_ok, bybit_ok = await asyncio.gather(
         db.health_check(),
         client.check_spot(),
         client.check_futures(),
+        registry.get(Exchange.BYBIT).health_check(),
     )
     for line in format_status_lines(stats, trading_settings, database_ok, spot_ok, futures_ok):
         print(line)
-    return 0 if database_ok and spot_ok and futures_ok else 1
+    print(f"bybit_public: {'OK' if bybit_ok else 'ERROR'}")
+    print("multi_exchange:")
+    print(f"  enabled_exchanges: {exchange_stats.enabled_exchanges}")
+    print(f"  assets: {exchange_stats.assets}")
+    print(f"  active_exchange_instruments: {exchange_stats.active_exchange_instruments}")
+    print(f"  eligible_routes: {exchange_stats.eligible_routes}")
+    print(f"  binance_funding_instruments: {exchange_stats.binance_funding_instruments}")
+    print(f"  bybit_funding_instruments: {exchange_stats.bybit_funding_instruments}")
+    print(f"  execution_broker: {ExecutionBroker.TIGER.value}")
+    print(f"  fee_schedules: {len(fee_schedules)}")
+    print(f"  capital_allocations: {len(allocations)}")
+    return 0 if database_ok and spot_ok and futures_ok and bybit_ok else 1
 
 
 def format_status_lines(

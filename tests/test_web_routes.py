@@ -14,6 +14,10 @@ from funding_terminal.web.routes import router
 
 
 class FakeDb:
+    def __init__(self) -> None:
+        self.market_quotes = {}
+        self.route_market_snapshots = {}
+
     async def health_check(self) -> bool:
         return True
 
@@ -31,6 +35,11 @@ class FakeDb:
                 "futures_taker_base_fee": Decimal("0.0005"),
                 "fee_discount_rate": Decimal("0.45"),
                 "default_execution_mode": ExecutionMode.MAKER.value,
+                "exit_negative_events_threshold": 3,
+                "exit_min_positive_persistence": Decimal("0.50"),
+                "exit_short_window_events": 3,
+                "watch_short_mean_threshold": Decimal("0.00005"),
+                "funding_trend_tolerance_rate": Decimal("0.00005"),
             }
         if "AS tracked" in query:
             return {
@@ -49,6 +58,15 @@ class FakeDb:
                 "enabled_symbols": 1,
                 "rejected_symbols": 0,
             }
+        if "enabled_exchanges" in query:
+            return {
+                "enabled_exchanges": 2,
+                "assets": 1,
+                "active_exchange_instruments": 4,
+                "eligible_routes": 4,
+                "binance_funding_instruments": 1,
+                "bybit_funding_instruments": 1,
+            }
         if "FROM symbols" in query and "futures_symbol" in query:
             return {
                 "id": 1,
@@ -66,6 +84,9 @@ class FakeDb:
                 "interest_rate": Decimal("0.0001"),
                 "funding_interval_hours": Decimal("8"),
                 "updated_at": datetime.now(UTC),
+                "exchange_id": 2,
+                "futures_instrument_id": 21,
+                "exchange_code": "BYBIT",
             }
         return None
 
@@ -75,12 +96,117 @@ class FakeDb:
         return None
 
     async def fetch(self, query: str, *args: object):
+        if "BOOL_OR" in query:
+            return [
+                {
+                    "base_asset": "BTC",
+                    "binance_spot": True,
+                    "binance_perpetual": True,
+                    "bybit_spot": True,
+                    "bybit_perpetual": True,
+                }
+            ]
+        if "FROM market_quotes mq" in query:
+            instrument_ids = set(args[0]) if args else set()
+            rows = []
+            for instrument_id in instrument_ids:
+                quote = self.market_quotes.get(instrument_id)
+                if quote is None:
+                    continue
+                rows.append({**quote, **_instrument_meta(instrument_id)})
+            return rows
+        if "FROM route_market_snapshots" in query:
+            route_ids = set(args[0]) if args else set()
+            return [
+                snapshot
+                for route_id, snapshot in self.route_market_snapshots.items()
+                if route_id in route_ids
+            ]
+        if "FROM exchange_fee_schedules fs" in query:
+            return [
+                {
+                    "exchange_code": "BINANCE",
+                    "execution_broker": "TIGER",
+                    "market_type": "SPOT",
+                    "maker_base_fee": Decimal("0.001"),
+                    "taker_base_fee": Decimal("0.001"),
+                    "discount_rate": Decimal("0"),
+                    "rebate_rate": None,
+                    "fee_review_required": False,
+                },
+                {
+                    "exchange_code": "BYBIT",
+                    "execution_broker": "TIGER",
+                    "market_type": "PERPETUAL",
+                    "maker_base_fee": Decimal("0.0002"),
+                    "taker_base_fee": Decimal("0.0005"),
+                    "discount_rate": Decimal("0"),
+                    "rebate_rate": None,
+                    "fee_review_required": False,
+                },
+            ]
+        if "FROM strategy_routes" in query:
+            return [
+                {
+                    "id": 1,
+                    "symbol_id": 1,
+                    "base_asset": "BTC",
+                    "quote_asset": "USDT",
+                    "spot_exchange": "BINANCE",
+                    "spot_symbol": "BTCUSDT",
+                    "spot_instrument_id": 10,
+                    "futures_exchange": "BYBIT",
+                    "futures_symbol": "BTCUSDT",
+                    "futures_instrument_id": 21,
+                    "execution_broker": "TIGER",
+                    "route_status": "ACTIVE",
+                    "route_eligible": True,
+                }
+            ]
+        if "WHERE ei.id = ANY" in query:
+            return [
+                _instrument_row(10, "BINANCE", "SPOT"),
+                _instrument_row(21, "BYBIT", "PERPETUAL"),
+            ]
+        if "FROM exchange_instruments ei" in query:
+            market_type = str(args[0])
+            exchange_filter = args[1]
+            exchange_code = exchange_filter[0] if exchange_filter else "BINANCE"
+            if market_type == "SPOT":
+                instrument_id = 10 if exchange_code == "BINANCE" else 11
+            else:
+                instrument_id = 20 if exchange_code == "BINANCE" else 21
+            return [_instrument_row(instrument_id, exchange_code, market_type)]
+        if "FROM exchange_capital_allocations ca" in query:
+            return [
+                {
+                    "exchange_code": "BINANCE",
+                    "available_capital_usdt": Decimal("4000"),
+                    "spot_budget_limit": Decimal("2500"),
+                    "futures_margin_budget_limit": Decimal("1500"),
+                    "reserve_usdt": Decimal("0"),
+                    "futures_leverage": 2,
+                    "enabled": True,
+                },
+                {
+                    "exchange_code": "BYBIT",
+                    "available_capital_usdt": Decimal("2000"),
+                    "spot_budget_limit": Decimal("0"),
+                    "futures_margin_budget_limit": Decimal("1500"),
+                    "reserve_usdt": Decimal("0"),
+                    "futures_leverage": 2,
+                    "enabled": True,
+                },
+            ]
         if "FROM symbols" in query and "funding_statistics st" in query:
             return [
                 {
                     "symbol_id": 1,
                     "base_asset": "BTC",
                     "futures_symbol": "BTCUSDT",
+                    "futures_instrument_id": 21,
+                    "exchange_id": 2,
+                    "exchange_code": "BYBIT",
                     "current_symbol_id": 1,
                     "current_futures_symbol": "BTCUSDT",
                     "mark_price": Decimal("65000"),
@@ -238,6 +364,9 @@ class FakeDb:
                     "trend": "STABLE",
                     "reversal_warning": False,
                     "data_quality": "GOOD",
+                    "exchange_id": 2,
+                    "futures_instrument_id": 21,
+                    "exchange_code": "BYBIT",
                 }
             ]
         if "FROM funding_events" in query:
@@ -248,7 +377,10 @@ class FakeDb:
                     "funding_time": datetime.now(UTC),
                     "funding_rate": Decimal("0.0001"),
                     "mark_price": Decimal("65000"),
-                    "source": "BINANCE",
+                    "source": "BYBIT_API",
+                    "exchange_id": 2,
+                    "futures_instrument_id": 21,
+                    "exchange_code": "BYBIT",
                 }
             ]
         if "FROM symbols" in query:
@@ -274,6 +406,34 @@ class FakeDb:
         return "OK"
 
     async def executemany(self, query: str, args):
+        rows = tuple(args)
+        if "INSERT INTO market_quotes" in query:
+            for row in rows:
+                self.market_quotes[int(row[0])] = {
+                    "instrument_id": int(row[0]),
+                    "bid_price": row[1],
+                    "bid_quantity": row[2],
+                    "ask_price": row[3],
+                    "ask_quantity": row[4],
+                    "exchange_timestamp": row[5],
+                    "received_at": row[6],
+                }
+        if "INSERT INTO route_market_snapshots" in query:
+            for row in rows:
+                self.route_market_snapshots[int(row[0])] = {
+                    "route_id": int(row[0]),
+                    "spot_bid": row[1],
+                    "spot_ask": row[2],
+                    "futures_bid": row[3],
+                    "futures_ask": row[4],
+                    "spot_spread_rate": row[5],
+                    "futures_spread_rate": row[6],
+                    "entry_basis_rate": row[7],
+                    "captured_at": row[8],
+                    "data_quality": row[9],
+                    "spot_quote_age_seconds": row[10],
+                    "futures_quote_age_seconds": row[11],
+                }
         return None
 
 
@@ -290,6 +450,76 @@ class FakeBinance:
         return ExchangeMetadata(spot_symbols={}, futures_symbols={}, retrieved_at=datetime.now(UTC))
 
 
+class FakeExchangeAdapter:
+    def __init__(self, exchange) -> None:  # noqa: ANN001
+        self.exchange = exchange
+
+    async def health_check(self) -> bool:
+        return True
+
+    async def get_best_bid_ask(self, market_type):  # noqa: ANN001
+        from funding_terminal.domain.enums import MarketType
+        from funding_terminal.exchange.base.models import BestBidAsk
+
+        if market_type == MarketType.SPOT:
+            bid, ask = Decimal("64999.90"), Decimal("65000.00")
+        else:
+            bid, ask = Decimal("65010.00"), Decimal("65010.10")
+        return {
+            "BTCUSDT": BestBidAsk(
+                exchange=self.exchange,
+                market_type=market_type,
+                instrument_id=None,
+                symbol="BTCUSDT",
+                bid_price=bid,
+                bid_quantity=Decimal("1"),
+                ask_price=ask,
+                ask_quantity=Decimal("1"),
+                timestamp=None,
+                received_at=datetime.now(UTC),
+            )
+        }
+
+    async def get_order_book(self, symbol, market_type, *, limit=100):  # noqa: ANN001
+        from funding_terminal.domain.enums import MarketType
+        from funding_terminal.exchange.base.models import OrderBookLevel, OrderBookSnapshot
+
+        if market_type == MarketType.SPOT:
+            bids = (OrderBookLevel(Decimal("64999"), Decimal("1")),)
+            asks = (OrderBookLevel(Decimal("65000"), Decimal("1")),)
+        else:
+            bids = (OrderBookLevel(Decimal("65010"), Decimal("1")),)
+            asks = (OrderBookLevel(Decimal("65011"), Decimal("1")),)
+        return OrderBookSnapshot(
+            exchange=self.exchange,
+            market_type=market_type,
+            instrument_id=None,
+            symbol=symbol,
+            bids=bids,
+            asks=asks,
+            exchange_timestamp=None,
+            received_at=datetime.now(UTC),
+        )
+
+
+class FakeExchangeRegistry:
+    def __init__(self) -> None:
+        from funding_terminal.domain.enums import Exchange
+
+        self.adapters = {
+            Exchange.BINANCE: FakeExchangeAdapter(Exchange.BINANCE),
+            Exchange.BYBIT: FakeExchangeAdapter(Exchange.BYBIT),
+        }
+
+    def get(self, exchange):  # noqa: ANN001
+        return self.adapters[exchange]
+
+    def select(self, exchanges=None):  # noqa: ANN001
+        if not exchanges:
+            return tuple(self.adapters.values())
+        return tuple(self.adapters[exchange] for exchange in exchanges)
+
+
 def _client() -> TestClient:
     app = FastAPI()
     app.mount(
@@ -302,6 +532,7 @@ def _client() -> TestClient:
     app.state.settings = Settings(database_url="postgresql://example")
     app.state.db = FakeDb()
     app.state.binance_client = FakeBinance()
+    app.state.exchange_registry = FakeExchangeRegistry()
     app.include_router(router)
     return TestClient(app)
 
@@ -316,30 +547,111 @@ def test_symbols_200() -> None:
     response = _client().get("/symbols")
     assert response.status_code == 200
     assert "BTC" in response.text
-    assert "14d Stability Score" in response.text
+    assert "Стабильность funding 14д" in response.text
 
 
 def test_funding_200() -> None:
     response = _client().get("/funding")
     assert response.status_code == 200
-    assert "Funding" in response.text
-    assert "14d Mean" in response.text
-    assert "Gross Funding Estimate" in response.text
+    assert "Фандинг" in response.text
+    assert "Средний за 14 дней" in response.text
+    assert "Оценка funding rate 30д" in response.text
 
 
 def test_funding_detail_200() -> None:
     response = _client().get("/funding/BTC")
     assert response.status_code == 200
-    assert "Current/Last Funding" in response.text
-    assert "Realized Binance funding payments" in response.text
+    assert "Текущий funding" in response.text
+    assert "Доступность на биржах" in response.text
+    assert "Реализованные платежи funding" in response.text
+
+
+def test_routes_200() -> None:
+    response = _client().get("/routes")
+    assert response.status_code == 200
+    assert "Подходящие маршруты" in response.text
+    assert "TIGER" in response.text
+
+
+def test_route_detail_200() -> None:
+    response = _client().get("/routes/1")
+    assert response.status_code == 200
+    assert "Текущий рынок" in response.text
+    assert "Симулятор исполнения" in response.text
+    assert "Экономика сделки" in response.text
+    assert "Состояние фандинга" in response.text
+    assert "Оценка удержания" in response.text
+    assert "Наблюдать" in response.text
+
+
+def test_route_sizing_preview_works() -> None:
+    response = _client().post(
+        "/routes/1/size",
+        data={
+            "spot_budget": "2000",
+            "leverage": "2",
+            "execution_mode": "TAKER",
+            "fee_deduction_asset": "BASE",
+        },
+    )
+    assert response.status_code == 200
+    assert "Статус sizing" in response.text
+    assert "Требуемая futures margin" in response.text
+
+
+def test_route_economics_preview_works() -> None:
+    response = _client().post(
+        "/routes/1/economics",
+        data={
+            "spot_budget": "2000",
+            "leverage": "2",
+            "execution_mode": "TAKER",
+            "fee_deduction_asset": "BASE",
+            "holding_days": "7",
+            "custom_holding_days": "",
+            "funding_scenario": "BASE",
+            "basis_scenario": "UNCHANGED",
+            "adverse_basis_change_percent": "0.5",
+        },
+    )
+    assert response.status_code == 200
+    assert "Расчет экономики" in response.text
+    assert "Expected net result" in response.text
+    assert "Доп. результат удержания" in response.text
+
+
+def test_route_exit_preview_works() -> None:
+    response = _client().post(
+        "/routes/1/exit-preview",
+        data={
+            "spot_budget": "2000",
+            "leverage": "2",
+            "execution_mode": "TAKER",
+            "fee_deduction_asset": "BASE",
+        },
+    )
+    assert response.status_code == 200
+    assert "Предварительный расчет выхода" in response.text
+    assert "VWAP продажи Spot" in response.text
+    assert "VWAP покупки Futures" in response.text
+
+
+def test_refresh_market_works() -> None:
+    client = _client()
+    response = client.post("/routes/refresh-market", follow_redirects=False)
+    assert response.status_code == 303
+    refreshed = client.get("/routes")
+    assert refreshed.status_code == 200
+    assert "65000" in refreshed.text
 
 
 def test_settings_200() -> None:
     response = _client().get("/settings")
     assert response.status_code == 200
-    assert "Total Capital" in response.text
-    assert "Free Reserve" in response.text
-    assert "Maximum Hedged Notional" in response.text
+    assert "Общий капитал" in response.text
+    assert "Свободный резерв" in response.text
+    assert "Макс. hedged notional" in response.text
+    assert "Удержание по funding" in response.text
 
 
 def test_settings_saves_budgets() -> None:
@@ -357,10 +669,15 @@ def test_settings_saves_budgets() -> None:
             "futures_maker_base_fee": "0.02",
             "futures_taker_base_fee": "0.05",
             "fee_discount": "45",
+            "exit_negative_events_threshold": "3",
+            "exit_min_positive_persistence": "50",
+            "exit_short_window_events": "3",
+            "watch_short_mean_threshold": "0.005",
+            "funding_trend_tolerance": "0.005",
         },
     )
     assert response.status_code == 200
-    assert "Settings saved." in response.text
+    assert "Настройки сохранены." in response.text
     assert "2500" in response.text
     assert "3000" in response.text
 
@@ -380,6 +697,11 @@ def test_invalid_allocation_shows_error() -> None:
             "futures_maker_base_fee": "0.02",
             "futures_taker_base_fee": "0.05",
             "fee_discount": "45",
+            "exit_negative_events_threshold": "3",
+            "exit_min_positive_persistence": "50",
+            "exit_short_window_events": "3",
+            "watch_short_mean_threshold": "0.005",
+            "funding_trend_tolerance": "0.005",
         },
     )
     assert response.status_code == 400
@@ -401,10 +723,15 @@ def test_discount_update_changes_effective_values() -> None:
             "futures_maker_base_fee": "0.02",
             "futures_taker_base_fee": "0.05",
             "fee_discount": "0",
+            "exit_negative_events_threshold": "3",
+            "exit_min_positive_persistence": "50",
+            "exit_short_window_events": "3",
+            "watch_short_mean_threshold": "0.005",
+            "funding_trend_tolerance": "0.005",
         },
     )
     assert response.status_code == 200
-    assert "Effective Spot Maker %" in response.text
+    assert "Effective spot maker %" in response.text
     assert "0.1%" in response.text
 
 
@@ -421,3 +748,53 @@ def test_invalid_upload_handled() -> None:
     )
     assert response.status_code == 400
     assert "Only CSV and XLSX files are supported." in response.text
+
+
+def _instrument_meta(instrument_id: int) -> dict[str, object]:
+    if instrument_id == 10:
+        return {
+            "exchange_symbol": "BTCUSDT",
+            "market_type": "SPOT",
+            "exchange_code": "BINANCE",
+        }
+    if instrument_id == 11:
+        return {
+            "exchange_symbol": "BTCUSDT",
+            "market_type": "SPOT",
+            "exchange_code": "BYBIT",
+        }
+    if instrument_id == 20:
+        return {
+            "exchange_symbol": "BTCUSDT",
+            "market_type": "PERPETUAL",
+            "exchange_code": "BINANCE",
+        }
+    return {
+        "exchange_symbol": "BTCUSDT",
+        "market_type": "PERPETUAL",
+        "exchange_code": "BYBIT",
+    }
+
+
+def _instrument_row(
+    instrument_id: int,
+    exchange_code: str,
+    market_type: str,
+) -> dict[str, object]:
+    return {
+        "id": instrument_id,
+        "exchange_id": 1 if exchange_code == "BINANCE" else 2,
+        "exchange_code": exchange_code,
+        "market_type": market_type,
+        "exchange_symbol": "BTCUSDT",
+        "base_asset": "BTC",
+        "quote_asset": "USDT",
+        "status": "TRADING",
+        "trading_allowed": True,
+        "contract_type": "PERPETUAL" if market_type == "PERPETUAL" else None,
+        "margin_asset": "USDT" if market_type == "PERPETUAL" else None,
+        "price_tick_size": Decimal("0.01"),
+        "quantity_step_size": Decimal("0.001"),
+        "minimum_quantity": Decimal("0.001"),
+        "minimum_notional": Decimal("5"),
+    }

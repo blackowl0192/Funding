@@ -8,27 +8,27 @@
 
   <section class="metric-grid compact">
     <article class="metric">
-      <span>Tracked Symbols</span>
+      <span>Отслеживаемые символы</span>
       <strong>{{ summary.tracked }}</strong>
     </article>
     <article class="metric">
-      <span>Positive Current Funding</span>
+      <span>Положительный текущий funding</span>
       <strong class="positive">{{ summary.current_positive }}</strong>
     </article>
     <article class="metric">
-      <span>Negative Current Funding</span>
+      <span>Отрицательный текущий funding</span>
       <strong class="negative">{{ summary.current_negative }}</strong>
     </article>
     <article class="metric">
-      <span>History Synced</span>
+      <span>История синхронизирована</span>
       <strong>{{ summary.history_synced }}</strong>
     </article>
     <article class="metric">
-      <span>Stale</span>
+      <span>Устаревшие данные</span>
       <strong>{{ summary.stale }}</strong>
     </article>
     <article class="metric">
-      <span>Last Sync</span>
+      <span>Последняя синхронизация</span>
       <strong class="small-value">{{ summary.last_sync|utc }}</strong>
     </article>
   </section>
@@ -39,15 +39,21 @@
       <select name="sort">
         {% for item in ["stability", "mean", "positive_ratio", "cumulative", "estimate", "current_streak", "current", "updated", "base_asset"] %}
           <option value="{{ item }}" {% if sort == item %}selected{% endif %}>
-            {{ item.replace("_", " ")|title }}
+            {% if item == "stability" %}Стабильность{% elif item == "mean" %}Средний funding{% elif item == "positive_ratio" %}Доля положительных{% elif item == "cumulative" %}Кумулятивный funding{% elif item == "estimate" %}Оценка 30д{% elif item == "current_streak" %}Текущая серия{% elif item == "current" %}Текущий funding{% elif item == "updated" %}Обновление{% else %}Актив{% endif %}
           </option>
         {% endfor %}
       </select>
       <select name="direction">
-        <option value="desc" {% if direction == "desc" %}selected{% endif %}>Descending</option>
-        <option value="asc" {% if direction == "asc" %}selected{% endif %}>Ascending</option>
+        <option value="desc" {% if direction == "desc" %}selected{% endif %}>По убыванию</option>
+        <option value="asc" {% if direction == "asc" %}selected{% endif %}>По возрастанию</option>
       </select>
-      <button class="button secondary" type="submit">Apply</button>
+      <select name="exchange">
+        <option value="" {% if not exchange %}selected{% endif %}>Все биржи</option>
+        {% for item in ["BINANCE", "BYBIT"] %}
+          <option value="{{ item }}" {% if exchange == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+      </select>
+      <button class="button secondary" type="submit">Применить</button>
     </form>
   </section>
 
@@ -55,20 +61,20 @@
     <table class="funding-table">
       <thead>
         <tr>
-          <th>Symbol</th>
-          <th>Current/Last Funding</th>
-          <th>Next Funding</th>
-          <th>14d Mean</th>
-          <th>14d Median</th>
-          <th>14d Positive %</th>
-          <th>Current Positive Streak</th>
-          <th>14d Cumulative</th>
-          <th>14d Stability Score</th>
-          <th>30d Funding Estimate</th>
-          <th>30d Gross Funding Estimate</th>
-          <th>Data Quality</th>
-          <th>Last Updated</th>
-          <th>Trend</th>
+          <th>Биржа</th>
+          <th>Символ</th>
+          <th>Текущий funding</th>
+          <th>Следующий funding</th>
+          <th>Средний за 14 дней</th>
+          <th>Медиана за 14 дней</th>
+          <th>Положит. за 14 дней</th>
+          <th>Текущая положит. серия</th>
+          <th>Кумулятивно за 14 дней</th>
+          <th>Стабильность за 14 дней</th>
+          <th>Оценка funding rate 30д</th>
+          <th>Качество данных</th>
+          <th>Обновлено</th>
+          <th>Тренд</th>
         </tr>
       </thead>
       <tbody>
@@ -77,8 +83,9 @@
           {% set stats = row.statistics_14d %}
           {% set stats30 = row.statistics_30d %}
           <tr>
+            <td><span class="badge status">{{ row.exchange.value }}</span></td>
             <td>
-              <a class="mono link" href="/funding/{{ row.base_asset }}">{{ row.base_asset }}</a>
+              <a class="mono link" href="/funding/{{ row.base_asset }}?exchange={{ row.exchange.value }}">{{ row.base_asset }}</a>
               <div class="muted small-value">{{ row.futures_symbol }}</div>
             </td>
             <td class="{% if current and current.last_funding_rate and current.last_funding_rate > 0 %}positive{% elif current and current.last_funding_rate and current.last_funding_rate < 0 %}negative{% endif %}">
@@ -92,10 +99,9 @@
             <td>{{ stats.cumulative_rate|rate if stats else "-" }}</td>
             <td>{{ stats.stability_score if stats else "-" }}</td>
             <td>{{ stats30.estimated_30d_rate|rate if stats30 else "-" }}</td>
-            <td>{{ row.gross_funding_estimate_30d|money(quote_asset) if stats30 else "-" }}</td>
             <td>
               {% if stats %}
-                <span class="badge quality {{ stats.data_quality.value|lower }}">{{ stats.data_quality.value }}</span>
+                <span class="badge quality {{ stats.data_quality.value|lower }}">{{ stats.data_quality|status_ru }}</span>
               {% else %}
                 -
               {% endif %}
@@ -103,9 +109,9 @@
             <td class="small-value">{{ stats.calculated_at|utc if stats else "-" }}</td>
             <td>
               {% if stats %}
-                <span class="badge status">{{ stats.trend.value }}</span>
+                <span class="badge status">{{ stats.trend|status_ru }}</span>
                 {% if stats.reversal_warning %}
-                  <span class="badge error">REVERSAL_RISK</span>
+                  <span class="badge error">Риск разворота</span>
                 {% endif %}
               {% else %}
                 -
@@ -114,7 +120,7 @@
           </tr>
         {% else %}
           <tr>
-            <td colspan="14" class="empty-state">No enabled eligible symbols with funding analytics yet.</td>
+            <td colspan="14" class="empty-state">Пока нет включенных подходящих символов с funding analytics.</td>
           </tr>
         {% endfor %}
       </tbody>

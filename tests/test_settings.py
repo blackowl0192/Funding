@@ -15,6 +15,11 @@ def test_default_settings_use_new_capital_and_fee_model() -> None:
     assert settings.spot_maker_base_fee == Decimal("0.001")
     assert settings.futures_taker_base_fee == Decimal("0.0005")
     assert settings.fee_discount_rate == Decimal("0.45")
+    assert settings.exit_negative_events_threshold == 3
+    assert settings.exit_min_positive_persistence == Decimal("0.50")
+    assert settings.exit_short_window_events == 3
+    assert settings.watch_short_mean_threshold == Decimal("0.00005")
+    assert settings.funding_trend_tolerance_rate == Decimal("0.00005")
 
 
 @pytest.mark.parametrize(
@@ -99,6 +104,38 @@ def test_rejects_non_usdt_quote() -> None:
         _build(quote_asset="USDC")
 
 
+def test_exit_settings_convert_percent_inputs() -> None:
+    settings = _build(
+        exit_negative_events_threshold="4",
+        exit_min_positive_persistence="65",
+        exit_short_window_events="5",
+        watch_short_mean_threshold="0.01",
+        funding_trend_tolerance="0.02",
+    )
+
+    assert settings.exit_negative_events_threshold == 4
+    assert settings.exit_min_positive_persistence == Decimal("0.65")
+    assert settings.exit_short_window_events == 5
+    assert settings.watch_short_mean_threshold == Decimal("0.0001")
+    assert settings.funding_trend_tolerance_rate == Decimal("0.0002")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("exit_negative_events_threshold", "0"),
+        ("exit_min_positive_persistence", "101"),
+        ("exit_short_window_events", "0"),
+        ("watch_short_mean_threshold", "-0.001"),
+        ("funding_trend_tolerance", "-0.001"),
+    ],
+)
+def test_invalid_exit_settings(field: str, value: str) -> None:
+    kwargs = {field: value}
+    with pytest.raises(SettingsValidationError):
+        _build(**kwargs)
+
+
 def _build(
     *,
     total: str = "4000",
@@ -111,6 +148,11 @@ def _build(
     futures_maker_fee: str = "0.02",
     futures_taker_fee: str = "0.05",
     discount: str = "45",
+    exit_negative_events_threshold: str = "3",
+    exit_min_positive_persistence: str = "50",
+    exit_short_window_events: str = "3",
+    watch_short_mean_threshold: str = "0.005",
+    funding_trend_tolerance: str = "0.005",
 ):
     return SettingsService().build_settings(
         total_capital=total,
@@ -123,4 +165,9 @@ def _build(
         futures_maker_base_fee_percent=futures_maker_fee,
         futures_taker_base_fee_percent=futures_taker_fee,
         fee_discount_percent=discount,
+        exit_negative_events_threshold=exit_negative_events_threshold,
+        exit_min_positive_persistence_percent=exit_min_positive_persistence,
+        exit_short_window_events=exit_short_window_events,
+        watch_short_mean_threshold_percent=watch_short_mean_threshold,
+        funding_trend_tolerance_percent=funding_trend_tolerance,
     )

@@ -1,17 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}{{ symbol.base_asset }} Funding | Funding Arbitrage Terminal{% endblock %}
+{% block title %}{{ symbol.base_asset }} Фандинг | Funding Arbitrage Terminal{% endblock %}
 
 {% block content %}
 <header class="page-header">
   <div>
-    <p class="eyebrow">Symbol funding detail</p>
-    <h1>{{ symbol.base_asset }}</h1>
+    <p class="eyebrow">Детали funding по символу</p>
+    <h1>{{ symbol.base_asset }} - {{ symbol.exchange.value }}</h1>
+    <div class="muted small-value">{{ symbol.futures_symbol }}</div>
   </div>
   <div class="header-actions">
-    <a class="button secondary" href="/funding">Funding</a>
-    <form method="post" action="/funding/{{ symbol.base_asset }}/refresh">
-      <button class="button" type="submit">Refresh Funding</button>
+    <a class="button secondary" href="/funding">Фандинг</a>
+    <form method="post" action="/funding/{{ symbol.base_asset }}/refresh?exchange={{ symbol.exchange.value }}">
+      <button class="button" type="submit">Обновить funding</button>
     </form>
   </div>
 </header>
@@ -25,29 +26,29 @@
 
 <section class="metric-grid compact">
   <article class="metric">
-    <span>Current/Last Funding</span>
+    <span>Текущий funding</span>
     <strong class="{% if current and current.last_funding_rate and current.last_funding_rate > 0 %}positive{% elif current and current.last_funding_rate and current.last_funding_rate < 0 %}negative{% endif %}">
       {{ current.last_funding_rate|rate if current else "-" }}
     </strong>
   </article>
   <article class="metric">
-    <span>Next Funding Time</span>
+    <span>Следующее событие funding</span>
     <strong class="small-value">{{ current.next_funding_time|utc if current else "-" }}</strong>
   </article>
   <article class="metric">
-    <span>Funding Interval</span>
-    <strong>{{ current.funding_interval_hours|decimal if current and current.funding_interval_hours else "-" }} h</strong>
+    <span>Интервал funding</span>
+    <strong>{{ current.funding_interval_hours|decimal if current and current.funding_interval_hours else "-" }} ч</strong>
   </article>
   <article class="metric">
-    <span>Mark Price</span>
+    <span>Mark price</span>
     <strong>{{ current.mark_price|decimal if current and current.mark_price else "-" }}</strong>
   </article>
   <article class="metric">
-    <span>Index Price</span>
+    <span>Index price</span>
     <strong>{{ current.index_price|decimal if current and current.index_price else "-" }}</strong>
   </article>
   <article class="metric">
-    <span>Interest Rate</span>
+    <span>Interest rate</span>
     <strong>{{ current.interest_rate|rate if current else "-" }}</strong>
   </article>
 </section>
@@ -56,27 +57,93 @@
   {% for window in [7, 14, 30] %}
     {% set stats = stats_by_window.get(window) %}
     <article class="metric">
-      <span>{{ window }}d Mean Funding</span>
+      <span>Средний funding {{ window }}д</span>
       <strong>{{ stats.mean_rate|rate if stats else "-" }}</strong>
-      <div class="muted small-value">Median {{ stats.median_rate|rate if stats else "-" }}</div>
+      <div class="muted small-value">Медиана {{ stats.median_rate|rate if stats else "-" }}</div>
     </article>
     <article class="metric">
-      <span>{{ window }}d Positive Ratio</span>
+      <span>Положительная доля {{ window }}д</span>
       <strong>{{ stats.positive_ratio|ratio if stats else "-" }}</strong>
-      <div class="muted small-value">Negative {{ stats.negative_ratio|ratio if stats else "-" }}</div>
+      <div class="muted small-value">Отрицательная {{ stats.negative_ratio|ratio if stats else "-" }}</div>
     </article>
     <article class="metric">
-      <span>{{ window }}d Stability Score</span>
+      <span>Стабильность {{ window }}д</span>
       <strong>{{ stats.stability_score if stats else "-" }}</strong>
-      <div class="muted small-value">{{ stats.data_quality.value if stats else "No data" }}</div>
+      <div class="muted small-value">{{ stats.data_quality|status_ru if stats else "Нет данных" }}</div>
     </article>
   {% endfor %}
 </section>
 
 <section class="panel">
   <div class="section-header">
-    <h2>30d Funding History</h2>
-    <span class="muted">Zero line centered. Green is positive, red is negative.</span>
+    <h2>Доступность на биржах</h2>
+    <span class="muted">Только USDT spot и USDT perpetual</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Актив</th>
+          <th>Binance Spot</th>
+          <th>Binance Perpetual</th>
+          <th>Bybit Spot</th>
+          <th>Bybit Perpetual</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in availability %}
+          <tr>
+            <td class="mono">{{ item.base_asset }}</td>
+            <td>{{ item.binance_spot|yes_no_ru }}</td>
+            <td>{{ item.binance_perpetual|yes_no_ru }}</td>
+            <td>{{ item.bybit_spot|yes_no_ru }}</td>
+            <td>{{ item.bybit_perpetual|yes_no_ru }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="5" class="empty-state">Доступность инструментов еще не синхронизирована.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Возможные маршруты</h2>
+    <span class="muted">Источник funding - futures exchange</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Spot</th>
+          <th>Futures</th>
+          <th>Broker</th>
+          <th>Статус</th>
+          <th>Источник funding</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for route in routes %}
+          <tr>
+            <td>{{ route.spot_exchange.value }} - {{ route.spot_symbol }}</td>
+            <td>{{ route.futures_exchange.value }} - {{ route.futures_symbol }}</td>
+            <td>{{ route.execution_broker.value }}</td>
+            <td>{{ route.route_status|status_ru }}</td>
+            <td>{{ route.funding_exchange.value }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="5" class="empty-state">Подходящие маршруты еще не сгенерированы.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>История funding за 30 дней</h2>
+    <span class="muted">Нулевая линия по центру. Зеленый - положительный, красный - отрицательный.</span>
   </div>
   <div class="funding-chart">
     <div class="zero-line"></div>
@@ -86,23 +153,23 @@
               style="height: {{ point.height }}%;"></span>
       </div>
     {% else %}
-      <div class="empty-state">No funding history loaded yet.</div>
+      <div class="empty-state">История funding еще не загружена.</div>
     {% endfor %}
   </div>
 </section>
 
 <section class="panel">
   <div class="section-header">
-    <h2>Funding Events</h2>
-    <span class="muted">Realized Binance funding payments</span>
+    <h2>События funding</h2>
+    <span class="muted">Реализованные платежи funding на {{ symbol.exchange.value }}</span>
   </div>
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>Funding Time</th>
+          <th>Время funding</th>
           <th>Rate</th>
-          <th>Mark Price</th>
+          <th>Mark price</th>
         </tr>
       </thead>
       <tbody>
@@ -116,7 +183,7 @@
           </tr>
         {% else %}
           <tr>
-            <td colspan="3" class="empty-state">No funding events loaded yet.</td>
+            <td colspan="3" class="empty-state">События funding еще не загружены.</td>
           </tr>
         {% endfor %}
       </tbody>

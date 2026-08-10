@@ -4,7 +4,13 @@ from decimal import Decimal
 
 import pytest
 
-from funding_terminal.__main__ import _parse_symbol_list, _sync_funding, format_status_lines
+from funding_terminal.__main__ import (
+    _parse_funding_exchanges,
+    _parse_symbol_list,
+    _sync_funding,
+    format_status_lines,
+)
+from funding_terminal.domain.enums import Exchange
 from funding_terminal.domain.funding import (
     DataQuality,
     FundingStatistics,
@@ -45,6 +51,18 @@ def test_status_prints_capital_and_fee_breakdown() -> None:
 
 def test_parse_symbol_list() -> None:
     assert _parse_symbol_list("btc, ETH,,ada") == ("BTC", "ETH", "ADA")
+
+
+def test_parse_funding_exchanges_defaults_to_binance() -> None:
+    args = argparse.Namespace(exchange=None, all_exchanges=False)
+
+    assert _parse_funding_exchanges(args) == (Exchange.BINANCE,)
+
+
+def test_parse_funding_exchanges_all_exchanges() -> None:
+    args = argparse.Namespace(exchange=None, all_exchanges=True)
+
+    assert _parse_funding_exchanges(args) == (Exchange.BINANCE, Exchange.BYBIT)
 
 
 def test_funding_report_lines_use_stage_2_terminology() -> None:
@@ -94,11 +112,13 @@ def test_funding_report_lines_use_stage_2_terminology() -> None:
         statistics_30d=stats,
         sync_state=None,
         gross_funding_estimate_30d=Decimal("21.60"),
+        exchange=Exchange.BINANCE,
     )
 
     output = "\n".join(format_funding_report_lines([row]))
 
     assert "SYMBOL" in output
+    assert "BINANCE" in output
     assert "0.0100%" in output
     assert "21.60 USDT" in output
     assert "Profit" not in output

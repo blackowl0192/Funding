@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from funding_terminal.config import Settings, get_settings
 from funding_terminal.db.database import Database
 from funding_terminal.exchange.binance.client import BinancePublicClient
+from funding_terminal.exchange.registry import build_exchange_registry
 from funding_terminal.web.routes import router
 
 
@@ -31,14 +32,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     db = Database(settings.database_url)
     await db.connect()
     binance_client = BinancePublicClient(settings)
+    exchange_registry = build_exchange_registry(settings, binance_client=binance_client)
 
     app.state.settings = settings
     app.state.db = db
     app.state.binance_client = binance_client
+    app.state.exchange_registry = exchange_registry
     try:
         yield
     finally:
-        await binance_client.aclose()
+        await exchange_registry.aclose()
         await db.close()
 
 

@@ -1,0 +1,634 @@
+Финальный Аудит Stage 2
+
+Аудируемый commit: cbdc52b Implement Stage 2 funding analytics, уже в origin/main.
+Во время аудита ничего не менялось, не коммитилось и не пушилось.
+
+1. Что реализовано
+
+Stage 2 добавил funding-only аналитику для стратегии LONG Spot + SHORT USDT-M Perpetual:
+
+- загрузка realized funding history Binance USD-M Futures;
+- загрузка current/last funding state;
+- расчет 7/14/30 day funding statistics;
+- Funding Stability Score;
+- Data Quality;
+- Trend;
+- informational REVERSAL_RISK warning;
+- CLI для sync/status/report;
+- Web UI /funding и /funding/{base_asset};
+- расширение /symbols funding-метриками.
+
+В commit также вошли ранее подготовленные Windows runtime scripts.
+
+2. Созданные и измененные файлы
+
+Созданы:
+
+- docs/STAGE_2_FUNDING_ANALYTICS.md
+- migrations/003_funding_analytics.sql
+- src/funding_terminal/domain/funding.py
+- src/funding_terminal/repositories/funding_repository.py
+- src/funding_terminal/services/funding_service.py
+- src/funding_terminal/web/templates/funding.html
+- src/funding_terminal/web/templates/funding_detail.html
+- src/funding_terminal/web/templates/partials/funding_content.html
+- tests/test_binance_funding_client.py
+- tests/test_funding_analytics.py
+- tests/test_funding_repositories.py
+- tests/test_funding_services.py
+- tests/test_runtime_manager.py
+- funding_terminal.bat
+- restart_funding_terminal.bat
+- status_funding_terminal.bat
+- stop_funding_terminal.bat
+- scripts/runtime_manager.py
+- logs/.gitkeep
+- runtime/.gitkeep
+
+Изменены:
+
+- .gitignore
+- README.md
+- check_funding_terminal.bat
+- start_funding_terminal.bat
+- src/funding_terminal/__main__.py
+- src/funding_terminal/exchange/binance/client.py
+- src/funding_terminal/repositories/symbol_repository.py
+- src/funding_terminal/web/routes.py
+- src/funding_terminal/web/static/styles.css
+- src/funding_terminal/web/templates/base.html
+- src/funding_terminal/web/templates/dashboard.html
+- src/funding_terminal/web/templates/partials/symbol_table.html
+- src/funding_terminal/web/templates/symbols.html
+- tests/test_cli_status.py
+- tests/test_migrations.py
+- tests/test_web_routes.py
+
+3. Migration
+
+Добавлена migration:
+
+- migrations/003_funding_analytics.sql
+
+Назначение:
+
+- создать таблицы для realized funding events;
+- хранить current/last funding state;
+- хранить cached funding statistics snapshots для 7/14/30 day windows;
+- хранить sync state и ошибки sync.
+
+4. Таблицы, поля, индексы БД
+
+funding_events:
+
+- id BIGSERIAL PRIMARY KEY
+- symbol_id BIGINT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE
+- futures_symbol TEXT NOT NULL
+- funding_time TIMESTAMPTZ NOT NULL
+- funding_rate NUMERIC(38,18) NOT NULL
+- mark_price NUMERIC(38,18)
+- source TEXT NOT NULL DEFAULT 'BINANCE'
+- created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+- UNIQUE(source, futures_symbol, funding_time)
+
+Индексы:
+
+- idx_funding_events_symbol_time ON (symbol_id, funding_time DESC)
+- idx_funding_events_futures_symbol_time ON (futures_symbol, funding_time DESC)
+- idx_funding_events_time ON (funding_time DESC)
+
+funding_current:
+
+- symbol_id BIGINT PRIMARY KEY REFERENCES symbols(id) ON DELETE CASCADE
+- futures_symbol TEXT NOT NULL
+- mark_price NUMERIC(38,18)
+- index_price NUMERIC(38,18)
+- last_funding_rate NUMERIC(38,18)
+- next_funding_time TIMESTAMPTZ
+- interest_rate NUMERIC(38,18)
+- funding_interval_hours NUMERIC(18,8)
+- updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+
+Индексы:
+
+- idx_funding_current_futures_symbol ON (futures_symbol)
+- idx_funding_current_updated_at ON (updated_at DESC)
+
+funding_statistics:
+
+- id BIGSERIAL PRIMARY KEY
+- symbol_id BIGINT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE
+- window_days INTEGER NOT NULL CHECK (window_days IN (7, 14, 30))
+- calculated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+- event_count
+- first_event_at
+- last_event_at
+- mean_rate
+- median_rate
+- min_rate
+- max_rate
+- stddev_rate
+- cumulative_rate
+- positive_count
+- negative_count
+- zero_count
+- positive_ratio
+- negative_ratio
+- current_positive_streak
+- longest_positive_streak
+- current_negative_streak
+- longest_negative_streak
+- average_positive_rate
+- average_negative_rate
+- funding_interval_hours
+- estimated_events_per_day
+- estimated_daily_rate
+- estimated_30d_rate
+- negative_events_last_24h
+- negative_events_last_3d
+- stability_score
+- trend CHECK (IMPROVING, STABLE, DETERIORATING, UNKNOWN)
+- reversal_warning
+- data_quality CHECK (GOOD, PARTIAL, INSUFFICIENT, STALE)
+- UNIQUE(symbol_id, window_days)
+
+Индексы:
+
+- idx_funding_statistics_window_score ON (window_days, stability_score DESC)
+- idx_funding_statistics_symbol_window ON (symbol_id, window_days)
+- idx_funding_statistics_quality ON (data_quality)
+
+funding_sync_state:
+
+- symbol_id BIGINT PRIMARY KEY REFERENCES symbols(id) ON DELETE CASCADE
+- history_synced_at
+- history_start_at
+- history_end_at
+- last_success_at
+- last_error_at
+- last_error
+- events_synced
+- created_at
+- updated_at
+
+Индексы:
+
+- idx_funding_sync_state_history_synced_at
+- idx_funding_sync_state_last_error_at
+
+5. Domain models, repositories, services
+
+Domain models:
+
+- FundingEvent: realized Binance funding payment.
+- FundingCurrent: current/last premium index funding state.
+- FundingStatistics: calculated metrics snapshot for 7/14/30 days.
+- FundingSyncState: sync metadata and errors.
+- FundingSyncResult: batch sync summary.
+- FundingStatusSummary: CLI/UI funding status summary.
+- FundingTableRow: combined row for UI/report.
+- DataQuality: GOOD, PARTIAL, INSUFFICIENT, STALE.
+- FundingTrend: IMPROVING, STABLE, DETERIORATING, UNKNOWN.
+
+Repositories:
+
+- FundingEventRepository: event upsert, latest event, window query.
+- FundingCurrentRepository: upsert/get current state.
+- FundingStatisticsRepository: upsert/list cached statistics and report rows.
+- FundingSyncRepository: enabled eligible symbol lookup, success/error sync state, status summary.
+
+Services:
+
+- FundingAnalyticsService: recalculates 7/14/30 statistics from events.
+- FundingHistoryService: fundingRate history sync, pagination, incremental overlap.
+- FundingCurrentService: batch premiumIndex sync and fundingInfo interval mapping.
+- FundingSyncService: coordinates universe sync, continues after per-symbol errors.
+- FundingReportService: status and table rows for CLI/UI.
+
+6. CLI commands and real output examples
+
+Commands:
+
+python -m funding_terminal sync-funding --days 30
+python -m funding_terminal sync-funding --symbols BTC,ETH,ADA,SOL --days 30
+python -m funding_terminal sync-funding --current-only
+python -m funding_terminal sync-funding --history-only
+python -m funding_terminal funding-status
+python -m funding_terminal funding-report --window 14 --limit 20 --sort stability
+
+Real funding-status output:
+
+tracked: 4
+history_synced: 4
+failed: 0
+current_positive: 3
+current_negative: 1
+stale: 0
+last_sync: 2026-08-07 08:14:02.844660+00:00
+
+Real funding-report output:
+
+SYMBOL     MEAN       MEDIAN     POSITIVE  STREAK  STABILITY  30D_EST    GROSS_EST       QUALITY
+BTC        0.0055%    0.0058%    100.0%    42      94.5800    0.4942%    9.88 USDT       GOOD
+ETH        0.0032%    0.0028%    88.1%     1       74.2000    0.2862%    5.72 USDT       GOOD
+SOL        0.0026%    0.0033%    71.4%     1       58.6800    0.1909%    3.82 USDT       GOOD
+ADA        0.0034%    0.0100%    71.4%     0       49.1400    0.0439%    0.88 USDT       GOOD
+
+7. Web routes/pages
+
+- /funding
+  Funding analytics dashboard. Shows summary cards, refresh button, table of enabled eligible symbols with funding metrics.
+
+- /funding/{base_asset}
+  Symbol detail. Shows current state, 7/14/30 metrics, 30d history chart, funding events table.
+
+- /symbols
+  Extended with funding columns:
+  Current/Last Funding, Next Funding, 14d Average, 14d Median, 14d Positive %, Current Positive Streak, 14d Cumulative, 14d Stability Score, 30d Funding Estimate %, 30d Gross Funding Estimate, Data Quality, Last Updated.
+
+Smoke result:
+
+- / returned 200
+- /symbols returned 200
+- /funding returned 200
+- /settings returned 200
+
+8. External API/endpoints
+
+Source of truth for historical analytics:
+
+- GET /fapi/v1/fundingRate
+- Получаем: symbol, fundingRate, fundingTime, markPrice.
+- Transform: fundingTime milliseconds -> timezone-aware UTC datetime; fundingRate stored as Decimal fraction.
+- Save: funding_events.
+
+Current/last state:
+
+- GET /fapi/v1/premiumIndex
+- Получаем: symbol, markPrice, indexPrice, lastFundingRate, nextFundingTime, interestRate.
+- Transform: rates as Decimal fractions; nextFundingTime milliseconds -> UTC datetime.
+- Save: funding_current.
+
+Funding interval override:
+
+- GET /fapi/v1/fundingInfo
+- Получаем: symbol, fundingIntervalHours where Binance exposes adjusted funding info.
+- Transform: Decimal hours.
+- Save: funding_current.funding_interval_hours.
+- If missing, interval is inferred from historical event timestamps.
+
+9. Business logic, formulas, thresholds, units
+
+Units:
+
+- DB stores rates as decimal fractions.
+- 0.0001 means 0.0100%.
+- UI/CLI display rates as percent.
+- Money displayed as USDT.
+- Timestamps stored and shown in UTC.
+
+Pagination:
+
+- Uses startTime/endTime/limit.
+- limit defaults to 1000.
+- Stops on empty page, short page, non-advancing timestamp, cursor not advancing, or MAX_HISTORY_PAGES.
+
+Incremental sync:
+
+- First sync loads requested window, normally 30 days.
+- Later sync starts from latest funding event minus 12 hours overlap.
+- UNIQUE(source, futures_symbol, funding_time) prevents duplicates.
+
+Metrics:
+
+- event_count
+- mean_rate
+- median_rate
+- min_rate
+- max_rate
+- cumulative_rate
+- stddev_rate
+- positive_count
+- negative_count
+- zero_count
+- positive_ratio
+- negative_ratio
+- average_positive_rate
+- average_negative_rate
+- current_positive_streak
+- longest_positive_streak
+- current_negative_streak
+- longest_negative_streak
+- negative_events_last_24h
+- negative_events_last_3d
+
+Estimate:
+
+If interval is stable:
+
+events_per_day = 24 / funding_interval_hours
+estimated_daily_rate = mean_rate * events_per_day
+estimated_30d_rate = estimated_daily_rate * 30
+
+If interval appears changed:
+
+events_per_day = event_count / observed_history_days
+
+Funding income:
+
+gross_funding_estimate_30d = max_hedged_notional * estimated_30d_rate
+
+Stability Score 0-100:
+
+- positive persistence: 40 points from positive_ratio
+- low volatility: 20 points
+- negative streak control: 5 points
+- current positive streak: 15 points
+- median quality: 10 points
+- data quality: 10 points
+
+Data Quality:
+
+- GOOD: enough coverage, expected count, recent latest event, no large gap.
+- PARTIAL: usable but incomplete/changed/gapped.
+- INSUFFICIENT: empty, one event, or too little coverage.
+- STALE: latest event older than conservative freshness threshold.
+
+Trend:
+
+- compares last 7d mean vs previous 7d mean;
+- tolerance is 0.00002 fraction.
+
+REVERSAL_RISK:
+
+- informational;
+- triggered when mostly positive history has recent negative behavior/current negative streak.
+
+10. Architecture decisions
+
+- Historical source of truth is realized funding payments, not predicted funding.
+- Current/Last Funding is stored separately from historical funding.
+- Statistics are cached in DB for 7/14/30 windows to avoid recalculating thousands of rows on every UI render.
+- Analytics logic is pure domain code and does not know DB/API.
+- Repositories are CRUD/query only.
+- Sync services coordinate API/repository/domain logic without adding a continuous background collector.
+- Current funding uses batch premiumIndex endpoint to avoid one request per symbol.
+- Decimal is used for rates and calculations.
+
+11. Live vs mock verification
+
+Live verified:
+
+- migration 003 applied to local PostgreSQL;
+- repeat migrate no-op;
+- check-db OK;
+- import universe BTC/ETH/ADA/SOL;
+- sync-funding live Binance public API;
+- incremental sync duplicate behavior;
+- funding-status;
+- funding-report;
+- web pages /, /symbols, /funding, /settings return 200.
+
+Mock/test verified:
+
+- analytics edge cases: empty, single, all positive, all negative, zeros, mixed, interval 8h, interval 4h, changed interval;
+- critical capital estimate uses max_hedged_notional;
+- Binance client params, 429 retry, malformed payload;
+- service pagination/incremental/current batch;
+- repository upsert conflict behavior;
+- web routes with fake DB;
+- runtime manager behavior.
+
+12. Real smoke test data
+
+First sync:
+
+total: 4
+success: 4
+failed: 0
+events_inserted: 360
+events_existing: 0
+statistics_updated: 12
+current_updated: 4
+
+Incremental repeat:
+
+events_inserted: 0
+events_existing: 8
+statistics_updated: 12
+current_updated: 4
+
+Real report:
+
+BTC:
+- Current/Last Funding: 0.0046%
+- 14d Mean: 0.0055%
+- 14d Median: 0.0058%
+- 14d Positive Ratio: 100.0%
+- Current Positive Streak: 42
+- 14d Cumulative: 0.2296%
+- Stability Score: 94.5800
+- 30d Funding Estimate: 0.4942%
+- Gross Funding Estimate: 9.88 USDT
+- Data Quality: GOOD
+
+ETH:
+- Current/Last Funding: 0.0055%
+- 14d Mean: 0.0032%
+- 14d Median: 0.0028%
+- 14d Positive Ratio: 88.1%
+- Current Positive Streak: 1
+- 14d Cumulative: 0.1353%
+- Stability Score: 74.2000
+- 30d Funding Estimate: 0.2862%
+- Gross Funding Estimate: 5.72 USDT
+- Data Quality: GOOD
+
+SOL:
+- Current/Last Funding: 0.0035%
+- 14d Mean: 0.0026%
+- 14d Median: 0.0033%
+- 14d Positive Ratio: 71.4%
+- Current Positive Streak: 1
+- 14d Cumulative: 0.1086%
+- Stability Score: 58.6800
+- 30d Funding Estimate: 0.1909%
+- Gross Funding Estimate: 3.82 USDT
+- Data Quality: GOOD
+
+ADA:
+- Current/Last Funding: -0.0010%
+- 14d Mean: 0.0034%
+- 14d Median: 0.0100%
+- 14d Positive Ratio: 71.4%
+- Current Positive Streak: 0
+- 14d Cumulative: 0.1438%
+- Stability Score: 49.1400
+- 30d Funding Estimate: 0.0439%
+- Gross Funding Estimate: 0.88 USDT
+- Data Quality: GOOD
+
+13. Current DB state
+
+symbols: 4
+funding_events: 360
+funding_current: 4
+funding_statistics: 12
+funding_sync_state: 4
+schema_migrations: 3
+
+Migrations:
+
+- 1: 001_initial_schema.sql
+- 2: 002_capital_and_fee_model.sql
+- 3: 003_funding_analytics.sql
+
+Funding event range:
+
+- first_at: 2026-07-08 16:00:00+00:00
+- last_at: 2026-08-07 08:00:00+00:00
+
+Per symbol:
+
+- ADA: 90
+- BTC: 90
+- ETH: 90
+- SOL: 90
+
+14. Errors, limitations, TODO, technical debt
+
+- Stability score weights are heuristic and should be reviewed on a larger universe.
+- REVERSAL_RISK is informational and should not be treated as an automated trading signal.
+- fundingInfo may only return adjusted symbols; for normal symbols interval is inferred from history.
+- list_table_rows uses a large SQL SELECT with many aliases; should be reviewed before expanding more metrics.
+- UI chart is intentionally simple and lightweight.
+- No scheduler/background collector exists in Stage 2.
+- No API key support is needed or implemented.
+- No advanced rate-limit queue exists; current implementation respects timeout/retry and Retry-After for 429.
+
+15. Intentionally not implemented / next Stage
+
+Not implemented:
+
+- Spot price analysis
+- Futures price comparison
+- Basis
+- Spread
+- Order Book
+- Depth
+- Slippage
+- Liquidity score
+- Net PnL
+- Trading fee deduction from strategy result
+- Break-even
+- Opportunity Score
+- Trade recommendation
+- Position sizing by executable price
+- Actual hedge quantity
+- Liquidation calculations
+- Paper trading
+- Continuous collector/scheduler
+
+These remain for Stage 3/4.
+
+16. Validation results
+
+pytest:
+
+104 passed, 1 warning
+
+ruff check .:
+
+All checks passed!
+
+mypy src:
+
+Success: no issues found in 29 source files
+
+17. Git commands
+
+git status --short:
+
+<empty output>
+
+git diff --stat:
+
+<empty output>
+
+Note: empty because commit cbdc52b is already committed and pushed to origin/main.
+For reference, last commit contained:
+
+36 files changed, 5399 insertions(+), 67 deletions(-)
+
+18. Places that deserve extra review
+
+- Funding Stability Score formula and weights: implementation is deterministic and tested, but product calibration is still needed.
+- Data Quality thresholds: practical but heuristic.
+- Interval detection when historical funding interval changes multiple times.
+- SQL report row builder in FundingStatisticsRepository.list_table_rows.
+- UX clarity around Current/Last Funding vs historical 14d Mean/Median.
+- Whether the local smoke import BTC/ETH/ADA/SOL should remain in developer DB or be reset before a clean demo.
+
+Financial calculation example
+
+Input:
+
+- Total Capital: 4000 USDT
+- Spot Budget: 2400 USDT
+- Futures Margin Budget: 1400 USDT
+- Futures Leverage: 2x
+- estimated_30d_rate: 0.9% = 0.009 fraction
+
+Intermediate:
+
+- max_futures_notional = futures_margin_budget * leverage
+- max_futures_notional = 1400 * 2 = 2800 USDT
+- max_hedged_notional = min(spot_budget, max_futures_notional)
+- max_hedged_notional = min(2400, 2800) = 2400 USDT
+
+Formula:
+
+gross_funding_estimate_30d = max_hedged_notional * estimated_30d_rate
+
+Result:
+
+2400 * 0.009 = 21.60 USDT
+
+Important:
+
+- Uses 2400 USDT max hedged notional.
+- Does not use 4000 USDT total capital.
+- Does not use 1400 USDT futures margin budget.
+- This is Gross Funding Estimate, not Net Profit.
+
+External API transformation example
+
+Endpoint:
+
+GET /fapi/v1/fundingRate
+
+Example key fields:
+
+- symbol: BTCUSDT
+- fundingRate: "0.00010000"
+- fundingTime: 1786104000000
+- markPrice: "65000.00"
+
+Transform:
+
+- fundingRate -> Decimal("0.00010000")
+- fundingTime milliseconds -> timezone-aware UTC datetime
+- markPrice -> Decimal("65000.00")
+
+Save:
+
+- funding_events.futures_symbol = BTCUSDT
+- funding_events.funding_rate = 0.00010000
+- funding_events.funding_time = UTC datetime
+- funding_events.mark_price = 65000.00
+- funding_events.source = BINANCE
+
+Source of truth:
+
+- Realized funding history source of truth is /fapi/v1/fundingRate.
+- /fapi/v1/premiumIndex is only current/last state, not historical source of truth.

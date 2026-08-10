@@ -237,6 +237,11 @@ def test_planning_funding_income_uses_max_hedged_notional() -> None:
         futures_taker_base_fee=Decimal("0.0005"),
         fee_discount_rate=Decimal("0.45"),
         default_execution_mode=ExecutionMode.MAKER,
+        exit_negative_events_threshold=3,
+        exit_min_positive_persistence=Decimal("0.50"),
+        exit_short_window_events=3,
+        watch_short_mean_threshold=Decimal("0.00005"),
+        funding_trend_tolerance_rate=Decimal("0.00005"),
     )
 
     assert settings.max_futures_notional == Decimal("2800")

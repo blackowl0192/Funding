@@ -25,7 +25,12 @@ class SettingsRepository:
                    futures_maker_base_fee,
                    futures_taker_base_fee,
                    fee_discount_rate,
-                   default_execution_mode
+                   default_execution_mode,
+                   exit_negative_events_threshold,
+                   exit_min_positive_persistence,
+                   exit_short_window_events,
+                   watch_short_mean_threshold,
+                   funding_trend_tolerance_rate
             FROM trading_settings
             WHERE id = 1
             """
@@ -44,6 +49,11 @@ class SettingsRepository:
             futures_taker_base_fee=Decimal(row["futures_taker_base_fee"]),
             fee_discount_rate=Decimal(row["fee_discount_rate"]),
             default_execution_mode=ExecutionMode(str(row["default_execution_mode"])),
+            exit_negative_events_threshold=int(row["exit_negative_events_threshold"]),
+            exit_min_positive_persistence=Decimal(row["exit_min_positive_persistence"]),
+            exit_short_window_events=int(row["exit_short_window_events"]),
+            watch_short_mean_threshold=Decimal(row["watch_short_mean_threshold"]),
+            funding_trend_tolerance_rate=Decimal(row["funding_trend_tolerance_rate"]),
         )
 
     async def update(self, settings: TradingSettings) -> None:
@@ -62,9 +72,17 @@ class SettingsRepository:
                 futures_taker_base_fee,
                 fee_discount_rate,
                 default_execution_mode,
+                exit_negative_events_threshold,
+                exit_min_positive_persistence,
+                exit_short_window_events,
+                watch_short_mean_threshold,
+                funding_trend_tolerance_rate,
                 updated_at
             )
-            VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+            VALUES (
+                1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                $11, $12, $13, $14, $15, $16, NOW()
+            )
             ON CONFLICT (id) DO UPDATE SET
                 total_capital = EXCLUDED.total_capital,
                 spot_budget = EXCLUDED.spot_budget,
@@ -77,6 +95,11 @@ class SettingsRepository:
                 futures_taker_base_fee = EXCLUDED.futures_taker_base_fee,
                 fee_discount_rate = EXCLUDED.fee_discount_rate,
                 default_execution_mode = EXCLUDED.default_execution_mode,
+                exit_negative_events_threshold = EXCLUDED.exit_negative_events_threshold,
+                exit_min_positive_persistence = EXCLUDED.exit_min_positive_persistence,
+                exit_short_window_events = EXCLUDED.exit_short_window_events,
+                watch_short_mean_threshold = EXCLUDED.watch_short_mean_threshold,
+                funding_trend_tolerance_rate = EXCLUDED.funding_trend_tolerance_rate,
                 updated_at = NOW()
             """,
             settings.total_capital,
@@ -90,4 +113,9 @@ class SettingsRepository:
             settings.futures_taker_base_fee,
             settings.fee_discount_rate,
             settings.default_execution_mode.value,
+            settings.exit_negative_events_threshold,
+            settings.exit_min_positive_persistence,
+            settings.exit_short_window_events,
+            settings.watch_short_mean_threshold,
+            settings.funding_trend_tolerance_rate,
         )

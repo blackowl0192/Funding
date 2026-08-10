@@ -10,29 +10,29 @@
     <table>
       <thead>
         <tr>
-          <th>Enabled</th>
-          <th>Base Asset</th>
-          <th>Spot Symbol</th>
-          <th>Spot Status</th>
-          <th>Futures Symbol</th>
-          <th>Futures Status</th>
-          <th>Eligible</th>
-          <th>Current/Last Funding</th>
-          <th>Next Funding</th>
-          <th>14d Average</th>
-          <th>14d Median</th>
-          <th>14d Positive %</th>
-          <th>Current Positive Streak</th>
-          <th>14d Cumulative</th>
-          <th>14d Stability Score</th>
-          <th>30d Funding Estimate %</th>
-          <th>30d Gross Funding Estimate</th>
-          <th>Data Quality</th>
-          <th>Last Updated</th>
-          <th>Mapping Status</th>
-          <th>Reason</th>
-          <th>Last Checked</th>
-          <th>Actions</th>
+          <th>Включен</th>
+          <th>Базовый актив</th>
+          <th>Spot symbol</th>
+          <th>Spot status</th>
+          <th>Futures symbol</th>
+          <th>Futures status</th>
+          <th>Подходит</th>
+          <th>Текущий funding</th>
+          <th>Следующий funding</th>
+          <th>Средний 14д</th>
+          <th>Медиана 14д</th>
+          <th>Положит. 14д</th>
+          <th>Текущая положит. серия</th>
+          <th>Кумулятивно 14д</th>
+          <th>Стабильность funding 14д</th>
+          <th>Оценка funding 30д</th>
+          <th>Gross funding estimate 30д</th>
+          <th>Качество данных</th>
+          <th>Обновлено</th>
+          <th>Статус mapping</th>
+          <th>Причина</th>
+          <th>Последняя проверка</th>
+          <th>Действия</th>
         </tr>
       </thead>
       <tbody>
@@ -44,7 +44,7 @@
           <tr class="{% if not entry.enabled %}disabled-row{% endif %}">
             <td>
               <span class="badge {% if entry.enabled %}ok{% else %}disabled{% endif %}">
-                {{ "ON" if entry.enabled else "OFF" }}
+                {{ "Да" if entry.enabled else "Нет" }}
               </span>
             </td>
             <td class="mono">{{ entry.base_asset }}</td>
@@ -54,7 +54,7 @@
             <td>{{ entry.futures_status or "-" }}</td>
             <td>
               <span class="badge {% if entry.strategy_eligible %}ok{% else %}error{% endif %}">
-                {{ "YES" if entry.strategy_eligible else "NO" }}
+                {{ entry.strategy_eligible|yes_no_ru }}
               </span>
             </td>
             <td class="{% if current and current.last_funding_rate and current.last_funding_rate > 0 %}positive{% elif current and current.last_funding_rate and current.last_funding_rate < 0 %}negative{% endif %}">
@@ -71,13 +71,13 @@
             <td>{{ funding.gross_funding_estimate_30d|money(quote_asset) if funding else "-" }}</td>
             <td>
               {% if stats14 %}
-                <span class="badge quality {{ stats14.data_quality.value|lower }}">{{ stats14.data_quality.value }}</span>
+                <span class="badge quality {{ stats14.data_quality.value|lower }}">{{ stats14.data_quality|status_ru }}</span>
               {% else %}
                 -
               {% endif %}
             </td>
             <td class="small-value">{{ stats14.calculated_at|utc if stats14 else "-" }}</td>
-            <td><span class="badge status">{{ entry.mapping_status.value }}</span></td>
+            <td><span class="badge status">{{ entry.mapping_status|status_ru }}</span></td>
             <td class="reason">{{ entry.mapping_reason }}</td>
             <td class="small-value">{{ entry.last_checked_at or "-" }}</td>
             <td class="actions">
@@ -85,28 +85,28 @@
                 <form method="post" action="/symbols/{{ entry.base_asset }}/disable"
                       hx-post="/symbols/{{ entry.base_asset }}/disable"
                       hx-target="#symbols-table" hx-swap="outerHTML">
-                  <button class="icon-button" type="submit" title="Disable">Disable</button>
+                  <button class="icon-button" type="submit" title="Отключить">Отключить</button>
                 </form>
               {% else %}
                 <form method="post" action="/symbols/{{ entry.base_asset }}/enable"
                       hx-post="/symbols/{{ entry.base_asset }}/enable"
                       hx-target="#symbols-table" hx-swap="outerHTML">
-                  <button class="icon-button" type="submit" title="Enable">Enable</button>
+                  <button class="icon-button" type="submit" title="Включить">Включить</button>
                 </form>
               {% endif %}
               <form method="post" action="/symbols/{{ entry.base_asset }}/refresh"
                     hx-post="/symbols/{{ entry.base_asset }}/refresh"
                     hx-target="#symbols-table" hx-swap="outerHTML">
-                <button class="icon-button" type="submit" title="Refresh">Refresh</button>
+                <button class="icon-button" type="submit" title="Обновить">Обновить</button>
               </form>
               {% if entry.strategy_eligible and entry.enabled %}
-                <a class="icon-button" href="/funding/{{ entry.base_asset }}" title="Funding detail">Funding</a>
+                <a class="icon-button" href="/funding/{{ entry.base_asset }}" title="Детали funding">Фандинг</a>
               {% endif %}
             </td>
           </tr>
         {% else %}
           <tr>
-            <td colspan="23" class="empty-state">No symbols imported yet.</td>
+            <td colspan="23" class="empty-state">Символы еще не импортированы.</td>
           </tr>
         {% endfor %}
       </tbody>
@@ -114,13 +114,13 @@
   </div>
 
   <footer class="pagination">
-    <span>Page {{ symbols.page }} of {{ symbols.total_pages }} · {{ symbols.total }} rows</span>
+    <span>Страница {{ symbols.page }} из {{ symbols.total_pages }} · строк: {{ symbols.total }}</span>
     <div>
       {% if symbols.has_previous %}
-        <a class="button secondary" href="/symbols?page={{ symbols.page - 1 }}">Previous</a>
+        <a class="button secondary" href="/symbols?page={{ symbols.page - 1 }}">Назад</a>
       {% endif %}
       {% if symbols.has_next %}
-        <a class="button secondary" href="/symbols?page={{ symbols.page + 1 }}">Next</a>
+        <a class="button secondary" href="/symbols?page={{ symbols.page + 1 }}">Вперед</a>
       {% endif %}
     </div>
   </footer>

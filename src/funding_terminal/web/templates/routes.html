@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+
+{% block title %}Маршруты | Funding Arbitrage Terminal{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div>
+    <p class="eyebrow">Основа strategy routes</p>
+    <h1>Маршруты</h1>
+  </div>
+  <div class="header-actions">
+    <form method="post" action="/routes/refresh-market">
+      <button class="button secondary" type="submit">Обновить market data</button>
+    </form>
+    <form method="post" action="/routes/refresh">
+      <button class="button" type="submit">Сгенерировать маршруты</button>
+    </form>
+  </div>
+</header>
+
+{% if message %}
+  <div class="alert success">{{ message }}</div>
+{% endif %}
+{% if error %}
+  <div class="alert error">{{ error }}</div>
+{% endif %}
+
+<section class="toolbar">
+  <form method="get" action="/routes" class="filters funding-filters">
+    <input name="symbol" placeholder="Базовый актив" value="{{ symbol }}">
+    <select name="spot_exchange">
+      <option value="" {% if not spot_exchange %}selected{% endif %}>Любой spot</option>
+      {% for item in ["BINANCE", "BYBIT"] %}
+        <option value="{{ item }}" {% if spot_exchange == item %}selected{% endif %}>{{ item }}</option>
+      {% endfor %}
+    </select>
+    <select name="futures_exchange">
+      <option value="" {% if not futures_exchange %}selected{% endif %}>Любой futures</option>
+      {% for item in ["BINANCE", "BYBIT"] %}
+        <option value="{{ item }}" {% if futures_exchange == item %}selected{% endif %}>{{ item }}</option>
+      {% endfor %}
+    </select>
+    <button class="button secondary" type="submit">Применить</button>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Матрица доступности</h2>
+    <span class="muted">Активные USDT instruments</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Актив</th>
+          <th>Binance Spot</th>
+          <th>Binance Perpetual</th>
+          <th>Bybit Spot</th>
+          <th>Bybit Perpetual</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in availability %}
+          <tr>
+            <td class="mono">{{ item.base_asset }}</td>
+            <td>{{ item.binance_spot|yes_no_ru }}</td>
+            <td>{{ item.binance_perpetual|yes_no_ru }}</td>
+            <td>{{ item.bybit_spot|yes_no_ru }}</td>
+            <td>{{ item.bybit_perpetual|yes_no_ru }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="5" class="empty-state">Инструменты бирж еще не синхронизированы.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Подходящие маршруты</h2>
+    <span class="muted">LONG Spot + SHORT USDT perpetual через TIGER</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Актив</th>
+          <th>Spot venue</th>
+          <th>Spot symbol</th>
+          <th>Futures venue</th>
+          <th>Futures symbol</th>
+          <th>Spot ask</th>
+          <th>Futures bid</th>
+          <th>Entry basis</th>
+          <th>Spot spread</th>
+          <th>Futures spread</th>
+          <th>Возраст market</th>
+          <th>Статус market</th>
+          <th>Текущий funding</th>
+          <th>Оценка funding 30д</th>
+          <th>Broker</th>
+          <th>Источник funding</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for route in routes %}
+          {% set market = market_by_route.get(route.id) if route.id else none %}
+          {% set funding = funding_by_futures.get(route.futures_instrument_id) %}
+          <tr>
+            <td class="mono">{{ route.base_asset }}</td>
+            <td>{{ route.spot_exchange.value }}</td>
+            <td>{{ route.spot_symbol }}</td>
+            <td>{{ route.futures_exchange.value }}</td>
+            <td>{{ route.futures_symbol }}</td>
+            <td class="mono">{{ market.spot_ask|price if market else "-" }}</td>
+            <td class="mono">{{ market.futures_bid|price if market else "-" }}</td>
+            <td class="mono">{{ market.entry_basis_rate|rate if market else "-" }}</td>
+            <td class="mono">{{ market.spot_spread_rate|rate if market else "-" }}</td>
+            <td class="mono">{{ market.futures_spread_rate|rate if market else "-" }}</td>
+            <td class="mono">
+              {% if market %}
+                {% if market.spot_quote_age_seconds is not none and market.futures_quote_age_seconds is not none %}
+                  {{ [market.spot_quote_age_seconds, market.futures_quote_age_seconds]|max|seconds }}
+                {% elif market.spot_quote_age_seconds is not none %}
+                  {{ market.spot_quote_age_seconds|seconds }}
+                {% elif market.futures_quote_age_seconds is not none %}
+                  {{ market.futures_quote_age_seconds|seconds }}
+                {% else %}
+                  -
+                {% endif %}
+              {% else %}
+                -
+              {% endif %}
+            </td>
+            <td>{{ market.data_quality|status_ru if market else "Невалидно" }}</td>
+            <td class="mono">{{ funding.current.last_funding_rate|rate if funding and funding.current else "-" }}</td>
+            <td class="mono">{{ funding.statistics_30d.estimated_30d_rate|rate if funding and funding.statistics_30d else "-" }}</td>
+            <td>{{ route.execution_broker.value }}</td>
+            <td>{{ route.funding_exchange.value }}</td>
+            <td>
+              {% if route.id %}
+                <a class="button secondary" href="/routes/{{ route.id }}">Открыть</a>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="17" class="empty-state">Маршруты еще не сгенерированы.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

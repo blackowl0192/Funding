@@ -16,9 +16,12 @@ def test_discover_migrations_sorted_by_numeric_prefix(tmp_path: Path) -> None:
 def test_project_migrations_include_capital_and_fee_model() -> None:
     migrations = discover_migrations(Path("migrations"))
 
-    assert [migration.version for migration in migrations] == [1, 2, 3]
+    assert [migration.version for migration in migrations] == [1, 2, 3, 4, 5, 6]
     assert migrations[1].name == "002_capital_and_fee_model.sql"
     assert migrations[2].name == "003_funding_analytics.sql"
+    assert migrations[3].name == "004_multi_exchange_foundation.sql"
+    assert migrations[4].name == "005_market_microstructure.sql"
+    assert migrations[5].name == "006_funding_exit_settings.sql"
 
 
 def test_capital_fee_migration_is_idempotent_sql() -> None:
@@ -38,3 +41,37 @@ def test_funding_analytics_migration_creates_required_tables() -> None:
     assert "CREATE TABLE IF NOT EXISTS funding_statistics" in sql
     assert "CREATE TABLE IF NOT EXISTS funding_sync_state" in sql
     assert "UNIQUE(source, futures_symbol, funding_time)" in sql
+
+
+def test_multi_exchange_migration_creates_foundation_tables() -> None:
+    sql = Path("migrations/004_multi_exchange_foundation.sql").read_text(encoding="utf-8")
+
+    assert "CREATE TABLE IF NOT EXISTS exchanges" in sql
+    assert "CREATE TABLE IF NOT EXISTS exchange_instruments" in sql
+    assert "CREATE TABLE IF NOT EXISTS strategy_routes" in sql
+    assert "CREATE TABLE IF NOT EXISTS exchange_fee_schedules" in sql
+    assert "CREATE TABLE IF NOT EXISTS exchange_capital_allocations" in sql
+    assert "ADD COLUMN IF NOT EXISTS futures_instrument_id" in sql
+    assert "WHERE e.code = 'BINANCE'" in sql
+    assert "source = CASE WHEN fe.source = 'BINANCE' THEN 'BINANCE_API'" in sql
+
+
+def test_market_microstructure_migration_creates_latest_snapshot_tables() -> None:
+    sql = Path("migrations/005_market_microstructure.sql").read_text(encoding="utf-8")
+
+    assert "CREATE TABLE IF NOT EXISTS market_quotes" in sql
+    assert "CREATE TABLE IF NOT EXISTS route_market_snapshots" in sql
+    assert "instrument_id BIGINT PRIMARY KEY" in sql
+    assert "route_id BIGINT PRIMARY KEY" in sql
+    assert "data_quality TEXT NOT NULL CHECK" in sql
+    assert "idx_route_market_snapshots_basis" in sql
+
+
+def test_funding_exit_settings_migration_adds_config_fields() -> None:
+    sql = Path("migrations/006_funding_exit_settings.sql").read_text(encoding="utf-8")
+
+    assert "ADD COLUMN IF NOT EXISTS exit_negative_events_threshold" in sql
+    assert "ADD COLUMN IF NOT EXISTS exit_min_positive_persistence" in sql
+    assert "ADD COLUMN IF NOT EXISTS exit_short_window_events" in sql
+    assert "ADD COLUMN IF NOT EXISTS funding_trend_tolerance_rate" in sql
+    assert "trading_settings_exit_persistence_valid" in sql

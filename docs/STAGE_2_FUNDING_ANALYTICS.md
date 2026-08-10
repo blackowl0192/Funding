@@ -1,5 +1,8 @@
 # Stage 2 Funding Analytics
 
+Note: Stage 2 was originally Binance-only. Stage 2.5 extends the funding storage and sync pipeline
+with Binance/Bybit normalized exchange instruments while preserving the Stage 2 analytics formulas.
+
 Stage 2 adds funding-only analytics for the existing LONG Spot plus SHORT USDT-M Perpetual
 research workflow. It answers whether a symbol has historically paid positive funding with enough
 stability to justify deeper Stage 3 analysis.

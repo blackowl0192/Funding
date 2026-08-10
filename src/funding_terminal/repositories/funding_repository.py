@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from funding_terminal.db.database import Database
+from funding_terminal.domain.enums import Exchange
 from funding_terminal.domain.funding import (
     ZERO,
     DataQuality,
@@ -40,6 +41,51 @@ class FundingEventRepository:
         self._db = db
 
     async def upsert_events(self, events: Sequence[FundingEvent]) -> tuple[int, int]:
+        if events and all(event.futures_instrument_id is not None for event in events):
+            return await self._upsert_instrument_events(events)
+        return await self._upsert_legacy_events(events)
+
+    async def _upsert_instrument_events(
+        self,
+        events: Sequence[FundingEvent],
+    ) -> tuple[int, int]:
+        inserted = 0
+        existing = 0
+        for event in events:
+            row_id = await self._db.fetchval(
+                """
+                INSERT INTO funding_events (
+                    symbol_id,
+                    futures_symbol,
+                    funding_time,
+                    funding_rate,
+                    mark_price,
+                    source,
+                    exchange_id,
+                    futures_instrument_id
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                ON CONFLICT (futures_instrument_id, funding_time)
+                    WHERE futures_instrument_id IS NOT NULL
+                DO NOTHING
+                RETURNING id
+                """,
+                event.symbol_id,
+                event.futures_symbol,
+                event.funding_time,
+                event.funding_rate,
+                event.mark_price,
+                event.source,
+                event.exchange_id,
+                event.futures_instrument_id,
+            )
+            if row_id is None:
+                existing += 1
+            else:
+                inserted += 1
+        return inserted, existing
+
+    async def _upsert_legacy_events(self, events: Sequence[FundingEvent]) -> tuple[int, int]:
         inserted = 0
         existing = 0
         for event in events:
@@ -70,7 +116,33 @@ class FundingEventRepository:
                 inserted += 1
         return inserted, existing
 
-    async def latest_event(self, symbol_id: int) -> FundingEvent | None:
+    async def latest_event(
+        self,
+        symbol_id: int,
+        *,
+        futures_instrument_id: int | None = None,
+    ) -> FundingEvent | None:
+        if futures_instrument_id is not None:
+            row = await self._db.fetchrow(
+                """
+                SELECT fe.symbol_id,
+                       fe.futures_symbol,
+                       fe.funding_time,
+                       fe.funding_rate,
+                       fe.mark_price,
+                       fe.source,
+                       fe.exchange_id,
+                       fe.futures_instrument_id,
+                       e.code AS exchange_code
+                FROM funding_events fe
+                LEFT JOIN exchanges e ON e.id = fe.exchange_id
+                WHERE fe.futures_instrument_id = $1
+                ORDER BY fe.funding_time DESC
+                LIMIT 1
+                """,
+                futures_instrument_id,
+            )
+            return _event_from_row(row) if row is not None else None
         row = await self._db.fetchrow(
             """
             SELECT symbol_id, futures_symbol, funding_time, funding_rate, mark_price, source
@@ -87,28 +159,42 @@ class FundingEventRepository:
         self,
         symbol_id: int,
         *,
+        futures_instrument_id: int | None = None,
         start_at: datetime | None = None,
         end_at: datetime | None = None,
         limit: int | None = None,
     ) -> tuple[FundingEvent, ...]:
-        clauses = ["symbol_id = $1"]
-        params: list[object] = [symbol_id]
+        if futures_instrument_id is not None:
+            clauses = ["fe.futures_instrument_id = $1"]
+            params: list[object] = [futures_instrument_id]
+        else:
+            clauses = ["fe.symbol_id = $1"]
+            params = [symbol_id]
         if start_at is not None:
             params.append(start_at)
-            clauses.append(f"funding_time >= ${len(params)}")
+            clauses.append(f"fe.funding_time >= ${len(params)}")
         if end_at is not None:
             params.append(end_at)
-            clauses.append(f"funding_time <= ${len(params)}")
+            clauses.append(f"fe.funding_time <= ${len(params)}")
         limit_sql = ""
         if limit is not None:
             params.append(limit)
             limit_sql = f"LIMIT ${len(params)}"
         rows = await self._db.fetch(
             f"""
-            SELECT symbol_id, futures_symbol, funding_time, funding_rate, mark_price, source
-            FROM funding_events
+            SELECT fe.symbol_id,
+                   fe.futures_symbol,
+                   fe.funding_time,
+                   fe.funding_rate,
+                   fe.mark_price,
+                   fe.source,
+                   fe.exchange_id,
+                   fe.futures_instrument_id,
+                   e.code AS exchange_code
+            FROM funding_events fe
+            LEFT JOIN exchanges e ON e.id = fe.exchange_id
             WHERE {" AND ".join(clauses)}
-            ORDER BY funding_time ASC
+            ORDER BY fe.funding_time ASC
             {limit_sql}
             """,
             *params,
@@ -123,6 +209,57 @@ class FundingCurrentRepository:
     async def upsert_many(self, items: Sequence[FundingCurrent]) -> int:
         if not items:
             return 0
+        instrument_items = tuple(item for item in items if item.futures_instrument_id is not None)
+        legacy_items = tuple(item for item in items if item.futures_instrument_id is None)
+        if instrument_items:
+            await self._db.executemany(
+                """
+                INSERT INTO funding_current (
+                    symbol_id,
+                    futures_symbol,
+                    mark_price,
+                    index_price,
+                    last_funding_rate,
+                    next_funding_time,
+                    interest_rate,
+                    funding_interval_hours,
+                    exchange_id,
+                    futures_instrument_id,
+                    updated_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+                ON CONFLICT (futures_instrument_id)
+                    WHERE futures_instrument_id IS NOT NULL
+                DO UPDATE SET
+                    symbol_id = EXCLUDED.symbol_id,
+                    futures_symbol = EXCLUDED.futures_symbol,
+                    mark_price = EXCLUDED.mark_price,
+                    index_price = EXCLUDED.index_price,
+                    last_funding_rate = EXCLUDED.last_funding_rate,
+                    next_funding_time = EXCLUDED.next_funding_time,
+                    interest_rate = EXCLUDED.interest_rate,
+                    funding_interval_hours = EXCLUDED.funding_interval_hours,
+                    exchange_id = EXCLUDED.exchange_id,
+                    updated_at = NOW()
+                """,
+                tuple(
+                    (
+                        item.symbol_id,
+                        item.futures_symbol,
+                        item.mark_price,
+                        item.index_price,
+                        item.last_funding_rate,
+                        item.next_funding_time,
+                        item.interest_rate,
+                        item.funding_interval_hours,
+                        item.exchange_id,
+                        item.futures_instrument_id,
+                    )
+                    for item in instrument_items
+                ),
+            )
+        if not legacy_items:
+            return len(items)
         await self._db.executemany(
             """
             INSERT INTO funding_current (
@@ -158,12 +295,39 @@ class FundingCurrentRepository:
                     item.interest_rate,
                     item.funding_interval_hours,
                 )
-                for item in items
+                for item in legacy_items
             ),
         )
         return len(items)
 
-    async def get(self, symbol_id: int) -> FundingCurrent | None:
+    async def get(
+        self,
+        symbol_id: int,
+        *,
+        futures_instrument_id: int | None = None,
+    ) -> FundingCurrent | None:
+        if futures_instrument_id is not None:
+            row = await self._db.fetchrow(
+                """
+                SELECT c.symbol_id,
+                       c.futures_symbol,
+                       c.mark_price,
+                       c.index_price,
+                       c.last_funding_rate,
+                       c.next_funding_time,
+                       c.interest_rate,
+                       c.funding_interval_hours,
+                       c.updated_at,
+                       c.exchange_id,
+                       c.futures_instrument_id,
+                       e.code AS exchange_code
+                FROM funding_current c
+                LEFT JOIN exchanges e ON e.id = c.exchange_id
+                WHERE c.futures_instrument_id = $1
+                """,
+                futures_instrument_id,
+            )
+            return _current_from_row(row) if row is not None else None
         row = await self._db.fetchrow(
             """
             SELECT symbol_id,
@@ -190,6 +354,95 @@ class FundingStatisticsRepository:
     async def upsert_many(self, items: Sequence[FundingStatistics]) -> int:
         if not items:
             return 0
+        instrument_items = tuple(item for item in items if item.futures_instrument_id is not None)
+        legacy_items = tuple(item for item in items if item.futures_instrument_id is None)
+        if instrument_items:
+            await self._db.executemany(
+                """
+                INSERT INTO funding_statistics (
+                    symbol_id,
+                    window_days,
+                    calculated_at,
+                    event_count,
+                    first_event_at,
+                    last_event_at,
+                    mean_rate,
+                    median_rate,
+                    min_rate,
+                    max_rate,
+                    stddev_rate,
+                    cumulative_rate,
+                    positive_count,
+                    negative_count,
+                    zero_count,
+                    positive_ratio,
+                    negative_ratio,
+                    current_positive_streak,
+                    longest_positive_streak,
+                    current_negative_streak,
+                    longest_negative_streak,
+                    average_positive_rate,
+                    average_negative_rate,
+                    funding_interval_hours,
+                    estimated_events_per_day,
+                    estimated_daily_rate,
+                    estimated_30d_rate,
+                    negative_events_last_24h,
+                    negative_events_last_3d,
+                    stability_score,
+                    trend,
+                    reversal_warning,
+                    data_quality,
+                    exchange_id,
+                    futures_instrument_id
+                )
+                VALUES (
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                    $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+                    $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
+                    $31, $32, $33, $34, $35
+                )
+                ON CONFLICT (futures_instrument_id, window_days)
+                    WHERE futures_instrument_id IS NOT NULL
+                DO UPDATE SET
+                    symbol_id = EXCLUDED.symbol_id,
+                    calculated_at = EXCLUDED.calculated_at,
+                    event_count = EXCLUDED.event_count,
+                    first_event_at = EXCLUDED.first_event_at,
+                    last_event_at = EXCLUDED.last_event_at,
+                    mean_rate = EXCLUDED.mean_rate,
+                    median_rate = EXCLUDED.median_rate,
+                    min_rate = EXCLUDED.min_rate,
+                    max_rate = EXCLUDED.max_rate,
+                    stddev_rate = EXCLUDED.stddev_rate,
+                    cumulative_rate = EXCLUDED.cumulative_rate,
+                    positive_count = EXCLUDED.positive_count,
+                    negative_count = EXCLUDED.negative_count,
+                    zero_count = EXCLUDED.zero_count,
+                    positive_ratio = EXCLUDED.positive_ratio,
+                    negative_ratio = EXCLUDED.negative_ratio,
+                    current_positive_streak = EXCLUDED.current_positive_streak,
+                    longest_positive_streak = EXCLUDED.longest_positive_streak,
+                    current_negative_streak = EXCLUDED.current_negative_streak,
+                    longest_negative_streak = EXCLUDED.longest_negative_streak,
+                    average_positive_rate = EXCLUDED.average_positive_rate,
+                    average_negative_rate = EXCLUDED.average_negative_rate,
+                    funding_interval_hours = EXCLUDED.funding_interval_hours,
+                    estimated_events_per_day = EXCLUDED.estimated_events_per_day,
+                    estimated_daily_rate = EXCLUDED.estimated_daily_rate,
+                    estimated_30d_rate = EXCLUDED.estimated_30d_rate,
+                    negative_events_last_24h = EXCLUDED.negative_events_last_24h,
+                    negative_events_last_3d = EXCLUDED.negative_events_last_3d,
+                    stability_score = EXCLUDED.stability_score,
+                    trend = EXCLUDED.trend,
+                    reversal_warning = EXCLUDED.reversal_warning,
+                    data_quality = EXCLUDED.data_quality,
+                    exchange_id = EXCLUDED.exchange_id
+                """,
+                tuple(_statistics_instrument_args(item) for item in instrument_items),
+            )
+        if not legacy_items:
+            return len(items)
         await self._db.executemany(
             """
             INSERT INTO funding_statistics (
@@ -266,11 +519,33 @@ class FundingStatisticsRepository:
                 reversal_warning = EXCLUDED.reversal_warning,
                 data_quality = EXCLUDED.data_quality
             """,
-            tuple(_statistics_args(item) for item in items),
+            tuple(_statistics_args(item) for item in legacy_items),
         )
         return len(items)
 
-    async def list_by_symbol(self, symbol_id: int) -> tuple[FundingStatistics, ...]:
+    async def list_by_symbol(
+        self,
+        symbol_id: int,
+        *,
+        futures_instrument_id: int | None = None,
+    ) -> tuple[FundingStatistics, ...]:
+        if futures_instrument_id is not None:
+            rows = await self._db.fetch(
+                """
+                SELECT fs.*, e.code AS exchange_code
+                FROM funding_statistics fs
+                LEFT JOIN exchanges e ON e.id = fs.exchange_id
+                WHERE fs.futures_instrument_id = $1
+                ORDER BY fs.window_days
+                """,
+                futures_instrument_id,
+            )
+            instrument_statistics: list[FundingStatistics] = []
+            for row in rows:
+                item = _statistics_from_row(row)
+                if item is not None:
+                    instrument_statistics.append(item)
+            return tuple(instrument_statistics)
         rows = await self._db.fetch(
             """
             SELECT *
@@ -295,6 +570,7 @@ class FundingStatisticsRepository:
         sort: str = "stability",
         direction: str = "desc",
         limit: int = 200,
+        exchange: Exchange | None = None,
     ) -> tuple[FundingTableRow, ...]:
         order_column = FUNDING_SORT_COLUMNS.get(sort, FUNDING_SORT_COLUMNS["stability"])
         order_direction = "ASC" if direction.lower() == "asc" else "DESC"
@@ -302,7 +578,10 @@ class FundingStatisticsRepository:
             f"""
             SELECT s.id AS symbol_id,
                    s.base_asset,
-                   s.futures_symbol,
+                   fi.exchange_symbol AS futures_symbol,
+                   fi.id AS futures_instrument_id,
+                   fi.exchange_id,
+                   e.code AS exchange_code,
                    c.symbol_id AS current_symbol_id,
                    c.futures_symbol AS current_futures_symbol,
                    c.mark_price,
@@ -423,24 +702,34 @@ class FundingStatisticsRepository:
                    ss.last_error,
                    ss.events_synced
             FROM symbols s
-            LEFT JOIN funding_current c ON c.symbol_id = s.id
+            JOIN exchange_instruments fi
+                ON fi.base_asset = s.base_asset
+               AND fi.quote_asset = COALESCE(s.quote_asset, 'USDT')
+               AND fi.market_type = 'PERPETUAL'
+               AND fi.contract_type = 'PERPETUAL'
+               AND fi.margin_asset = 'USDT'
+               AND fi.status = 'TRADING'
+               AND fi.trading_allowed = TRUE
+            JOIN exchanges e ON e.id = fi.exchange_id
+            LEFT JOIN funding_current c ON c.futures_instrument_id = fi.id
             LEFT JOIN funding_statistics st
-                ON st.symbol_id = s.id AND st.window_days = $1
+                ON st.futures_instrument_id = fi.id AND st.window_days = $1
             LEFT JOIN funding_statistics st7
-                ON st7.symbol_id = s.id AND st7.window_days = 7
+                ON st7.futures_instrument_id = fi.id AND st7.window_days = 7
             LEFT JOIN funding_statistics st14
-                ON st14.symbol_id = s.id AND st14.window_days = 14
+                ON st14.futures_instrument_id = fi.id AND st14.window_days = 14
             LEFT JOIN funding_statistics st30
-                ON st30.symbol_id = s.id AND st30.window_days = 30
-            LEFT JOIN funding_sync_state ss ON ss.symbol_id = s.id
-            WHERE s.exchange = 'BINANCE'
-              AND s.strategy_eligible = TRUE
+                ON st30.futures_instrument_id = fi.id AND st30.window_days = 30
+            LEFT JOIN funding_sync_state ss ON ss.futures_instrument_id = fi.id
+            WHERE s.strategy_eligible = TRUE
               AND s.enabled = TRUE
-              AND s.futures_symbol IS NOT NULL
+              AND e.enabled = TRUE
+              AND ($2::text IS NULL OR e.code = $2)
             ORDER BY {order_column} {order_direction}, s.base_asset ASC
-            LIMIT $2
+            LIMIT $3
             """,
             window_days,
+            exchange.value if exchange else None,
             limit,
         )
         return tuple(_table_row_from_row(row, settings) for row in rows)
@@ -453,40 +742,82 @@ class FundingSyncRepository:
     async def list_enabled_eligible_symbols(
         self,
         symbols: Sequence[str] | None = None,
+        exchanges: Sequence[Exchange] | None = None,
     ) -> tuple[FundingSymbol, ...]:
         normalized_symbols = [item.strip().upper() for item in symbols or () if item.strip()]
+        exchange_filter = [exchange.value for exchange in exchanges or ()] or None
         rows = await self._db.fetch(
             """
-            SELECT id, base_asset, futures_symbol
-            FROM symbols
-            WHERE exchange = 'BINANCE'
-              AND strategy_eligible = TRUE
-              AND enabled = TRUE
-              AND futures_symbol IS NOT NULL
+            SELECT s.id,
+                   s.base_asset,
+                   COALESCE(s.quote_asset, 'USDT') AS quote_asset,
+                   ei.exchange_symbol AS futures_symbol,
+                   ei.exchange_id,
+                   ei.id AS futures_instrument_id,
+                   e.code AS exchange_code
+            FROM symbols s
+            JOIN exchange_instruments ei
+                ON ei.base_asset = s.base_asset
+               AND ei.quote_asset = COALESCE(s.quote_asset, 'USDT')
+               AND ei.market_type = 'PERPETUAL'
+               AND ei.contract_type = 'PERPETUAL'
+               AND ei.margin_asset = 'USDT'
+               AND ei.status = 'TRADING'
+               AND ei.trading_allowed = TRUE
+            JOIN exchanges e ON e.id = ei.exchange_id
+            WHERE s.strategy_eligible = TRUE
+              AND s.enabled = TRUE
+              AND e.enabled = TRUE
+              AND ($1::text[] IS NULL OR e.code = ANY($1::text[]))
               AND (
-                  $1::text[] IS NULL
-                  OR base_asset = ANY($1::text[])
-                  OR futures_symbol = ANY($1::text[])
+                  $2::text[] IS NULL
+                  OR s.base_asset = ANY($2::text[])
+                  OR ei.exchange_symbol = ANY($2::text[])
               )
-            ORDER BY base_asset
+            ORDER BY s.base_asset, e.code
             """,
+            exchange_filter,
             normalized_symbols or None,
         )
         return tuple(_symbol_from_row(row) for row in rows)
 
-    async def get_symbol(self, symbol: str) -> FundingSymbol | None:
+    async def get_symbol(
+        self,
+        symbol: str,
+        *,
+        exchange: Exchange | None = None,
+    ) -> FundingSymbol | None:
         normalized = symbol.strip().upper()
+        exchange_filter = exchange.value if exchange else None
         row = await self._db.fetchrow(
             """
-            SELECT id, base_asset, futures_symbol
-            FROM symbols
-            WHERE exchange = 'BINANCE'
-              AND strategy_eligible = TRUE
-              AND enabled = TRUE
-              AND futures_symbol IS NOT NULL
-              AND (base_asset = $1 OR futures_symbol = $1)
+            SELECT s.id,
+                   s.base_asset,
+                   COALESCE(s.quote_asset, 'USDT') AS quote_asset,
+                   ei.exchange_symbol AS futures_symbol,
+                   ei.exchange_id,
+                   ei.id AS futures_instrument_id,
+                   e.code AS exchange_code
+            FROM symbols s
+            JOIN exchange_instruments ei
+                ON ei.base_asset = s.base_asset
+               AND ei.quote_asset = COALESCE(s.quote_asset, 'USDT')
+               AND ei.market_type = 'PERPETUAL'
+               AND ei.contract_type = 'PERPETUAL'
+               AND ei.margin_asset = 'USDT'
+               AND ei.status = 'TRADING'
+               AND ei.trading_allowed = TRUE
+            JOIN exchanges e ON e.id = ei.exchange_id
+            WHERE s.strategy_eligible = TRUE
+              AND s.enabled = TRUE
+              AND e.enabled = TRUE
+              AND ($2::text IS NULL OR e.code = $2)
+              AND (s.base_asset = $1 OR ei.exchange_symbol = $1)
+            ORDER BY CASE WHEN e.code = 'BINANCE' THEN 0 ELSE 1 END, e.code
+            LIMIT 1
             """,
             normalized,
+            exchange_filter,
         )
         return _symbol_from_row(row) if row is not None else None
 
@@ -497,7 +828,48 @@ class FundingSyncRepository:
         history_start_at: datetime | None,
         history_end_at: datetime | None,
         events_synced: int,
+        exchange_id: int | None = None,
+        futures_instrument_id: int | None = None,
     ) -> None:
+        if futures_instrument_id is not None:
+            await self._db.execute(
+                """
+                INSERT INTO funding_sync_state (
+                    symbol_id,
+                    exchange_id,
+                    futures_instrument_id,
+                    history_synced_at,
+                    history_start_at,
+                    history_end_at,
+                    last_success_at,
+                    last_error_at,
+                    last_error,
+                    events_synced,
+                    updated_at
+                )
+                VALUES ($1, $2, $3, NOW(), $4, $5, NOW(), NULL, NULL, $6, NOW())
+                ON CONFLICT (futures_instrument_id)
+                    WHERE futures_instrument_id IS NOT NULL
+                DO UPDATE SET
+                    symbol_id = EXCLUDED.symbol_id,
+                    exchange_id = EXCLUDED.exchange_id,
+                    history_synced_at = EXCLUDED.history_synced_at,
+                    history_start_at = EXCLUDED.history_start_at,
+                    history_end_at = EXCLUDED.history_end_at,
+                    last_success_at = EXCLUDED.last_success_at,
+                    last_error_at = NULL,
+                    last_error = NULL,
+                    events_synced = funding_sync_state.events_synced + EXCLUDED.events_synced,
+                    updated_at = NOW()
+                """,
+                symbol_id,
+                exchange_id,
+                futures_instrument_id,
+                history_start_at,
+                history_end_at,
+                events_synced,
+            )
+            return
         await self._db.execute(
             """
             INSERT INTO funding_sync_state (
@@ -528,7 +900,41 @@ class FundingSyncRepository:
             events_synced,
         )
 
-    async def mark_error(self, symbol_id: int, error: str) -> None:
+    async def mark_error(
+        self,
+        symbol_id: int,
+        error: str,
+        *,
+        exchange_id: int | None = None,
+        futures_instrument_id: int | None = None,
+    ) -> None:
+        if futures_instrument_id is not None:
+            await self._db.execute(
+                """
+                INSERT INTO funding_sync_state (
+                    symbol_id,
+                    exchange_id,
+                    futures_instrument_id,
+                    last_error_at,
+                    last_error,
+                    updated_at
+                )
+                VALUES ($1, $2, $3, NOW(), $4, NOW())
+                ON CONFLICT (futures_instrument_id)
+                    WHERE futures_instrument_id IS NOT NULL
+                DO UPDATE SET
+                    symbol_id = EXCLUDED.symbol_id,
+                    exchange_id = EXCLUDED.exchange_id,
+                    last_error_at = EXCLUDED.last_error_at,
+                    last_error = EXCLUDED.last_error,
+                    updated_at = NOW()
+                """,
+                symbol_id,
+                exchange_id,
+                futures_instrument_id,
+                error[:1000],
+            )
+            return
         await self._db.execute(
             """
             INSERT INTO funding_sync_state (
@@ -547,13 +953,19 @@ class FundingSyncRepository:
             error[:1000],
         )
 
-    async def status_summary(self) -> FundingStatusSummary:
+    async def status_summary(
+        self,
+        *,
+        exchanges: Sequence[Exchange] | None = None,
+    ) -> FundingStatusSummary:
+        exchange_filter = [exchange.value for exchange in exchanges or ()] or None
         row = await self._db.fetchrow(
             """
-            SELECT COUNT(s.id)::int AS tracked,
-                   COUNT(ss.symbol_id) FILTER (WHERE ss.history_synced_at IS NOT NULL)::int
-                       AS history_synced,
-                   COUNT(ss.symbol_id) FILTER (
+            SELECT COUNT(ei.id)::int AS tracked,
+                   COUNT(ss.futures_instrument_id) FILTER (
+                       WHERE ss.history_synced_at IS NOT NULL
+                   )::int AS history_synced,
+                   COUNT(ss.futures_instrument_id) FILTER (
                        WHERE ss.last_error_at IS NOT NULL
                          AND (
                              ss.last_success_at IS NULL
@@ -564,18 +976,30 @@ class FundingSyncRepository:
                        AS current_positive,
                    COUNT(c.symbol_id) FILTER (WHERE c.last_funding_rate < 0)::int
                        AS current_negative,
-                   COUNT(st.symbol_id) FILTER (WHERE st.data_quality = 'STALE')::int AS stale,
+                   COUNT(st.futures_instrument_id) FILTER (WHERE st.data_quality = 'STALE')::int
+                       AS stale,
                    GREATEST(MAX(ss.last_success_at), MAX(c.updated_at), MAX(st.calculated_at))
                        AS last_sync
             FROM symbols s
-            LEFT JOIN funding_sync_state ss ON ss.symbol_id = s.id
-            LEFT JOIN funding_current c ON c.symbol_id = s.id
-            LEFT JOIN funding_statistics st ON st.symbol_id = s.id AND st.window_days = 14
-            WHERE s.exchange = 'BINANCE'
-              AND s.strategy_eligible = TRUE
+            JOIN exchange_instruments ei
+                ON ei.base_asset = s.base_asset
+               AND ei.quote_asset = COALESCE(s.quote_asset, 'USDT')
+               AND ei.market_type = 'PERPETUAL'
+               AND ei.contract_type = 'PERPETUAL'
+               AND ei.margin_asset = 'USDT'
+               AND ei.status = 'TRADING'
+               AND ei.trading_allowed = TRUE
+            JOIN exchanges e ON e.id = ei.exchange_id
+            LEFT JOIN funding_sync_state ss ON ss.futures_instrument_id = ei.id
+            LEFT JOIN funding_current c ON c.futures_instrument_id = ei.id
+            LEFT JOIN funding_statistics st ON st.futures_instrument_id = ei.id
+                AND st.window_days = 14
+            WHERE s.strategy_eligible = TRUE
               AND s.enabled = TRUE
-              AND s.futures_symbol IS NOT NULL
-            """
+              AND e.enabled = TRUE
+              AND ($1::text[] IS NULL OR e.code = ANY($1::text[]))
+            """,
+            exchange_filter,
         )
         if row is None:
             return FundingStatusSummary(0, 0, 0, 0, 0, 0, None)
@@ -595,6 +1019,10 @@ def _symbol_from_row(row: Mapping[str, object]) -> FundingSymbol:
         symbol_id=_int(row["id"]),
         base_asset=str(row["base_asset"]),
         futures_symbol=str(row["futures_symbol"]),
+        exchange=Exchange(str(_row_get(row, "exchange_code", Exchange.BINANCE.value))),
+        exchange_id=_int_or_none(_row_get(row, "exchange_id")),
+        futures_instrument_id=_int_or_none(_row_get(row, "futures_instrument_id")),
+        quote_asset=str(_row_get(row, "quote_asset", "USDT")),
     )
 
 
@@ -606,6 +1034,9 @@ def _event_from_row(row: Mapping[str, object]) -> FundingEvent:
         funding_rate=_decimal(row["funding_rate"]),
         mark_price=_decimal_or_none(row["mark_price"]),
         source=str(row["source"]),
+        exchange=Exchange(str(_row_get(row, "exchange_code", Exchange.BINANCE.value))),
+        exchange_id=_int_or_none(_row_get(row, "exchange_id")),
+        futures_instrument_id=_int_or_none(_row_get(row, "futures_instrument_id")),
     )
 
 
@@ -620,11 +1051,14 @@ def _current_from_row(row: Mapping[str, object]) -> FundingCurrent:
         interest_rate=_decimal_or_none(row["interest_rate"]),
         funding_interval_hours=_decimal_or_none(row["funding_interval_hours"]),
         updated_at=_datetime_or_none(row["updated_at"]),
+        exchange=Exchange(str(_row_get(row, "exchange_code", Exchange.BINANCE.value))),
+        exchange_id=_int_or_none(_row_get(row, "exchange_id")),
+        futures_instrument_id=_int_or_none(_row_get(row, "futures_instrument_id")),
     )
 
 
 def _sync_state_from_row(row: Mapping[str, object]) -> FundingSyncState | None:
-    if row.get("history_synced_at") is None and row.get("last_error_at") is None:
+    if _row_get(row, "history_synced_at") is None and _row_get(row, "last_error_at") is None:
         return None
     return FundingSyncState(
         symbol_id=_int(row["symbol_id"]),
@@ -635,12 +1069,15 @@ def _sync_state_from_row(row: Mapping[str, object]) -> FundingSyncState | None:
         last_error_at=_datetime_or_none(row["last_error_at"]),
         last_error=_str_or_none(row["last_error"]),
         events_synced=_int(row["events_synced"] or 0),
+        exchange=Exchange(str(_row_get(row, "exchange_code", Exchange.BINANCE.value))),
+        exchange_id=_int_or_none(_row_get(row, "exchange_id")),
+        futures_instrument_id=_int_or_none(_row_get(row, "futures_instrument_id")),
     )
 
 
 def _statistics_from_row(row: Mapping[str, object], prefix: str = "") -> FundingStatistics | None:
     id_key = f"{prefix}id" if prefix else "id"
-    if row.get(id_key) is None:
+    if _row_get(row, id_key) is None:
         return None
     key = _prefixed_key(prefix)
     return FundingStatistics(
@@ -677,6 +1114,9 @@ def _statistics_from_row(row: Mapping[str, object], prefix: str = "") -> Funding
         trend=FundingTrend(str(row[key("trend")] or FundingTrend.UNKNOWN.value)),
         reversal_warning=bool(row[key("reversal_warning")]),
         data_quality=DataQuality(str(row[key("data_quality")] or DataQuality.INSUFFICIENT.value)),
+        exchange=Exchange(str(_row_get(row, key("exchange_code"), Exchange.BINANCE.value))),
+        exchange_id=_int_or_none(_row_get(row, key("exchange_id"))),
+        futures_instrument_id=_int_or_none(_row_get(row, key("futures_instrument_id"))),
     )
 
 
@@ -722,9 +1162,16 @@ def _statistics_args(item: FundingStatistics) -> tuple[object, ...]:
     )
 
 
+def _statistics_instrument_args(item: FundingStatistics) -> tuple[object, ...]:
+    return _statistics_args(item) + (item.exchange_id, item.futures_instrument_id)
+
+
 def _table_row_from_row(row: Mapping[str, object], settings: TradingSettings) -> FundingTableRow:
     current = None
-    if row.get("current_symbol_id") is not None:
+    exchange = Exchange(str(_row_get(row, "exchange_code", Exchange.BINANCE.value)))
+    exchange_id = _int_or_none(_row_get(row, "exchange_id"))
+    futures_instrument_id = _int_or_none(_row_get(row, "futures_instrument_id"))
+    if _row_get(row, "current_symbol_id") is not None:
         current = FundingCurrent(
             symbol_id=_int(row["current_symbol_id"]),
             futures_symbol=str(row["current_futures_symbol"]),
@@ -735,6 +1182,9 @@ def _table_row_from_row(row: Mapping[str, object], settings: TradingSettings) ->
             interest_rate=_decimal_or_none(row["interest_rate"]),
             funding_interval_hours=_decimal_or_none(row["current_interval_hours"]),
             updated_at=_datetime_or_none(row["current_updated_at"]),
+            exchange=exchange,
+            exchange_id=exchange_id,
+            futures_instrument_id=futures_instrument_id,
         )
     stats_7d = _statistics_from_row(row, "st7_")
     stats_14d = _statistics_from_row(row, "st14_")
@@ -757,7 +1207,16 @@ def _table_row_from_row(row: Mapping[str, object], settings: TradingSettings) ->
         statistics_30d=stats_30d,
         sync_state=_sync_state_from_row(row),
         gross_funding_estimate_30d=gross_estimate,
+        exchange=exchange,
+        futures_instrument_id=futures_instrument_id,
     )
+
+
+def _row_get(row: Mapping[str, object], key: str, default: object | None = None) -> object | None:
+    try:
+        return row[key]
+    except KeyError:
+        return default
 
 
 def _datetime(value: object) -> datetime:
@@ -782,6 +1241,12 @@ def _decimal(value: object) -> Decimal:
 
 def _int(value: object) -> int:
     return int(str(value))
+
+
+def _int_or_none(value: object) -> int | None:
+    if value is None:
+        return None
+    return _int(value)
 
 
 def _str_or_none(value: object) -> str | None:

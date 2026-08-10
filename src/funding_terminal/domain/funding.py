@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import StrEnum
 
+from funding_terminal.domain.enums import Exchange
+
 ZERO = Decimal("0")
 ONE = Decimal("1")
 HOURS_PER_DAY = Decimal("24")
@@ -31,6 +33,10 @@ class FundingSymbol:
     symbol_id: int
     base_asset: str
     futures_symbol: str
+    exchange: Exchange = Exchange.BINANCE
+    exchange_id: int | None = None
+    futures_instrument_id: int | None = None
+    quote_asset: str = "USDT"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +46,10 @@ class FundingEvent:
     funding_time: datetime
     funding_rate: Decimal
     mark_price: Decimal | None = None
-    source: str = "BINANCE"
+    source: str = "BINANCE_API"
+    exchange: Exchange = Exchange.BINANCE
+    exchange_id: int | None = None
+    futures_instrument_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +63,9 @@ class FundingCurrent:
     interest_rate: Decimal | None
     funding_interval_hours: Decimal | None
     updated_at: datetime | None = None
+    exchange: Exchange = Exchange.BINANCE
+    exchange_id: int | None = None
+    futures_instrument_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +78,9 @@ class FundingSyncState:
     last_error_at: datetime | None
     last_error: str | None
     events_synced: int
+    exchange: Exchange = Exchange.BINANCE
+    exchange_id: int | None = None
+    futures_instrument_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +118,9 @@ class FundingStatistics:
     trend: FundingTrend
     reversal_warning: bool
     data_quality: DataQuality
+    exchange: Exchange = Exchange.BINANCE
+    exchange_id: int | None = None
+    futures_instrument_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +164,8 @@ class FundingTableRow:
     statistics_30d: FundingStatistics | None
     sync_state: FundingSyncState | None
     gross_funding_estimate_30d: Decimal
+    exchange: Exchange = Exchange.BINANCE
+    futures_instrument_id: int | None = None
 
 
 def utc_from_millis(value: int | str) -> datetime:
@@ -216,6 +236,9 @@ def calculate_funding_statistics(
     window_days: int,
     now: datetime | None = None,
     current_interval_hours: Decimal | None = None,
+    exchange: Exchange = Exchange.BINANCE,
+    exchange_id: int | None = None,
+    futures_instrument_id: int | None = None,
 ) -> FundingStatistics:
     if window_days not in WINDOW_DAYS:
         raise ValueError("window_days must be one of 7, 14, 30.")
@@ -227,7 +250,14 @@ def calculate_funding_statistics(
         if cutoff <= ensure_utc(event.funding_time) <= calculated_at
     )
     if not ordered:
-        return _empty_statistics(symbol_id, window_days, calculated_at)
+        return _empty_statistics(
+            symbol_id,
+            window_days,
+            calculated_at,
+            exchange,
+            exchange_id,
+            futures_instrument_id,
+        )
 
     rates = [event.funding_rate for event in ordered]
     event_count = len(rates)
@@ -319,6 +349,9 @@ def calculate_funding_statistics(
         trend=trend,
         reversal_warning=reversal_warning,
         data_quality=data_quality,
+        exchange=exchange,
+        exchange_id=exchange_id,
+        futures_instrument_id=futures_instrument_id,
     )
 
 
@@ -326,6 +359,9 @@ def _empty_statistics(
     symbol_id: int,
     window_days: int,
     calculated_at: datetime,
+    exchange: Exchange = Exchange.BINANCE,
+    exchange_id: int | None = None,
+    futures_instrument_id: int | None = None,
 ) -> FundingStatistics:
     return FundingStatistics(
         symbol_id=symbol_id,
@@ -361,6 +397,9 @@ def _empty_statistics(
         trend=FundingTrend.UNKNOWN,
         reversal_warning=False,
         data_quality=DataQuality.INSUFFICIENT,
+        exchange=exchange,
+        exchange_id=exchange_id,
+        futures_instrument_id=futures_instrument_id,
     )
 
 
@@ -374,6 +413,9 @@ def _dedupe_and_sort(events: Iterable[FundingEvent]) -> list[FundingEvent]:
             funding_rate=event.funding_rate,
             mark_price=event.mark_price,
             source=event.source,
+            exchange=event.exchange,
+            exchange_id=event.exchange_id,
+            futures_instrument_id=event.futures_instrument_id,
         )
     return sorted(deduped.values(), key=lambda item: item.funding_time)
 

@@ -8,31 +8,31 @@
 <form class="settings-form" method="post" action="/settings" data-settings-form
       hx-post="/settings" hx-target="closest .panel" hx-swap="innerHTML">
   <section class="settings-section">
-    <h2>Capital</h2>
+    <h2>Капитал</h2>
     <div class="form-grid">
       <label>
-        <span>Total Capital (USDT)</span>
+        <span>Общий капитал (USDT)</span>
         <input name="total_capital" type="number" step="0.00000001"
                value="{{ settings.total_capital|decimal }}" required>
       </label>
       <label>
-        <span>Spot Budget (USDT)</span>
+        <span>Spot budget (USDT)</span>
         <input name="spot_budget" type="number" step="0.00000001"
                value="{{ settings.spot_budget|decimal }}" required>
       </label>
       <label>
-        <span>Futures Margin Budget (USDT)</span>
+        <span>Futures margin budget (USDT)</span>
         <input name="futures_margin_budget" type="number" step="0.00000001"
                value="{{ settings.futures_margin_budget|decimal }}" required>
       </label>
       <label>
-        <span>Quote Asset</span>
+        <span>Quote asset</span>
         <input name="quote_asset" value="{{ settings.quote_asset }}" required>
       </label>
     </div>
 
     <fieldset class="segmented">
-      <legend>Futures Leverage</legend>
+      <legend>Futures leverage</legend>
       {% for leverage in [1, 2] %}
         <label>
           <input type="radio" name="futures_leverage" value="{{ leverage }}"
@@ -43,50 +43,81 @@
     </fieldset>
 
     <div class="derived-grid">
-      <div><span>Free Reserve</span><strong data-derived="free_reserve">{{ settings.free_reserve|decimal }}</strong></div>
-      <div><span>Maximum Futures Notional</span><strong data-derived="max_futures_notional">{{ settings.max_futures_notional|decimal }}</strong></div>
-      <div><span>Maximum Hedged Notional</span><strong data-derived="max_hedged_notional">{{ settings.max_hedged_notional|decimal }}</strong></div>
-      <div><span>Capital Utilization</span><strong data-derived="capital_utilization_ratio">{{ settings.capital_utilization_ratio|percent }}%</strong></div>
+      <div><span>Свободный резерв</span><strong data-derived="free_reserve">{{ settings.free_reserve|decimal }}</strong></div>
+      <div><span>Макс. futures notional</span><strong data-derived="max_futures_notional">{{ settings.max_futures_notional|decimal }}</strong></div>
+      <div><span>Макс. hedged notional</span><strong data-derived="max_hedged_notional">{{ settings.max_hedged_notional|decimal }}</strong></div>
+      <div><span>Использование капитала</span><strong data-derived="capital_utilization_ratio">{{ settings.capital_utilization_ratio|percent }}%</strong></div>
     </div>
   </section>
 
   <section class="settings-section">
-    <h2>Fees</h2>
+    <h2>Комиссии</h2>
     <div class="form-grid">
       <label>
-        <span>Spot Maker Base Fee %</span>
+        <span>Spot maker base fee %</span>
         <input name="spot_maker_base_fee" type="number" step="0.000001"
                value="{{ settings.spot_maker_base_fee|percent }}" required>
       </label>
       <label>
-        <span>Spot Taker Base Fee %</span>
+        <span>Spot taker base fee %</span>
         <input name="spot_taker_base_fee" type="number" step="0.000001"
                value="{{ settings.spot_taker_base_fee|percent }}" required>
       </label>
       <label>
-        <span>Futures Maker Base Fee %</span>
+        <span>Futures maker base fee %</span>
         <input name="futures_maker_base_fee" type="number" step="0.000001"
                value="{{ settings.futures_maker_base_fee|percent }}" required>
       </label>
       <label>
-        <span>Futures Taker Base Fee %</span>
+        <span>Futures taker base fee %</span>
         <input name="futures_taker_base_fee" type="number" step="0.000001"
                value="{{ settings.futures_taker_base_fee|percent }}" required>
       </label>
       <label>
-        <span>Fee Discount %</span>
+        <span>Скидка на комиссии %</span>
         <input name="fee_discount" type="number" step="0.000001"
                value="{{ settings.fee_discount_rate|percent }}" required>
       </label>
     </div>
 
     <div class="derived-grid">
-      <div><span>Effective Spot Maker %</span><strong data-derived="effective_spot_maker_fee">{{ settings.effective_spot_maker_fee|percent }}%</strong></div>
-      <div><span>Effective Spot Taker %</span><strong data-derived="effective_spot_taker_fee">{{ settings.effective_spot_taker_fee|percent }}%</strong></div>
-      <div><span>Effective Futures Maker %</span><strong data-derived="effective_futures_maker_fee">{{ settings.effective_futures_maker_fee|percent }}%</strong></div>
-      <div><span>Effective Futures Taker %</span><strong data-derived="effective_futures_taker_fee">{{ settings.effective_futures_taker_fee|percent }}%</strong></div>
+      <div><span>Effective spot maker %</span><strong data-derived="effective_spot_maker_fee">{{ settings.effective_spot_maker_fee|percent }}%</strong></div>
+      <div><span>Effective spot taker %</span><strong data-derived="effective_spot_taker_fee">{{ settings.effective_spot_taker_fee|percent }}%</strong></div>
+      <div><span>Effective futures maker %</span><strong data-derived="effective_futures_maker_fee">{{ settings.effective_futures_maker_fee|percent }}%</strong></div>
+      <div><span>Effective futures taker %</span><strong data-derived="effective_futures_taker_fee">{{ settings.effective_futures_taker_fee|percent }}%</strong></div>
     </div>
   </section>
 
-  <button class="button" type="submit">Save Settings</button>
+  <section class="settings-section">
+    <h2>Удержание по funding</h2>
+    <div class="form-grid">
+      <label>
+        <span>Отрицательных выплат для сигнала выхода</span>
+        <input name="exit_negative_events_threshold" type="number" min="1" step="1"
+               value="{{ settings.exit_negative_events_threshold }}" required>
+      </label>
+      <label>
+        <span>Минимальная доля положительного funding %</span>
+        <input name="exit_min_positive_persistence" type="number" min="0" max="100" step="0.000001"
+               value="{{ settings.exit_min_positive_persistence|percent }}" required>
+      </label>
+      <label>
+        <span>Короткое окно анализа, событий</span>
+        <input name="exit_short_window_events" type="number" min="1" step="1"
+               value="{{ settings.exit_short_window_events }}" required>
+      </label>
+      <label>
+        <span>Порог наблюдения для short mean %</span>
+        <input name="watch_short_mean_threshold" type="number" min="0" step="0.000001"
+               value="{{ settings.watch_short_mean_threshold|percent }}" required>
+      </label>
+      <label>
+        <span>Допуск изменения тренда %</span>
+        <input name="funding_trend_tolerance" type="number" min="0" step="0.000001"
+               value="{{ settings.funding_trend_tolerance_rate|percent }}" required>
+      </label>
+    </div>
+  </section>
+
+  <button class="button" type="submit">Сохранить настройки</button>
 </form>

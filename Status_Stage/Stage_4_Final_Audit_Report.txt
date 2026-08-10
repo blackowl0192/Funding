@@ -1,0 +1,529 @@
+FINAL AUDIT REPORT - STAGE 4
+Project: Funding Arbitrage Terminal
+Stage: 4 - Strategy Economics Engine + Russian Web UI Localization
+Date: 2026-08-09
+
+IMPORTANT:
+- Code was not changed during this audit.
+- No refactoring was done.
+- No commit/push was done.
+- Validation commands were not rerun during the audit; results below are from the final Stage 4 validation run.
+
+1. What Was Implemented
+
+Stage 4 added a Strategy Economics Engine for an already generated and sized StrategyRoute.
+
+Implemented:
+- Expected funding income for a concrete route and holding period.
+- Funding scenarios: BASE and CONSERVATIVE.
+- Basis exit scenarios: UNCHANGED, CONVERGENCE, ADVERSE.
+- Entry fee and estimated exit fee accounting.
+- Expected net result after funding, basis PnL, and fees.
+- Return on used capital.
+- Return on total available capital.
+- Funding yield, fee drag, basis contribution.
+- Break-even days.
+- Economics status: POSITIVE, MARGINAL, NEGATIVE, UNAVAILABLE.
+- CLI command: python -m funding_terminal economics.
+- Web route detail section: "Экономика сделки".
+- Russian localization of the main Web UI pages.
+- Tests for formulas, edge cases, funding source, and web smoke coverage.
+
+Stage 4 is a planning/preview engine only. It does not execute trades and does not persist economics preview history.
+
+2. Files Created/Changed
+
+Created in Stage 4:
+- src/funding_terminal/domain/strategy_economics.py
+- src/funding_terminal/services/strategy_economics_service.py
+- tests/test_strategy_economics.py
+- tests/test_strategy_economics_service.py
+- docs/STAGE_4_STRATEGY_ECONOMICS.md
+
+Changed in Stage 4:
+- src/funding_terminal/__main__.py
+- src/funding_terminal/config.py
+- src/funding_terminal/domain/enums.py
+- src/funding_terminal/web/routes.py
+- src/funding_terminal/web/static/styles.css
+- src/funding_terminal/web/templates/base.html
+- src/funding_terminal/web/templates/dashboard.html
+- src/funding_terminal/web/templates/funding.html
+- src/funding_terminal/web/templates/funding_detail.html
+- src/funding_terminal/web/templates/import.html
+- src/funding_terminal/web/templates/partials/funding_content.html
+- src/funding_terminal/web/templates/partials/import_result.html
+- src/funding_terminal/web/templates/partials/settings_form.html
+- src/funding_terminal/web/templates/partials/symbol_table.html
+- src/funding_terminal/web/templates/settings.html
+- src/funding_terminal/web/templates/symbols.html
+- src/funding_terminal/web/templates/route_detail.html
+- src/funding_terminal/web/templates/routes.html
+- tests/test_web_routes.py
+- docs/ARCHITECTURE_ROADMAP.md
+
+Note:
+The working tree also contains files from earlier stages. git status includes them because the repository is not clean.
+
+3. Migration
+
+No Stage 4 migration was added.
+
+Reason:
+Stage 4 stores no economics preview history and adds no persistent DB settings. New thresholds are runtime Settings fields:
+- adverse_basis_change_rate, default 0.005
+- marginal_net_return_rate, default 0.001
+
+4. Strategy Economics Domain Models And Service
+
+Domain module:
+- src/funding_terminal/domain/strategy_economics.py
+
+Domain models:
+- StrategyEconomicsInput
+  Input snapshot for a route economics calculation.
+- ScenarioEconomicsResult
+  Result for one holding period + funding scenario + basis scenario.
+- StrategyEconomicsResult
+  Selected scenario, standard comparison table, all standard scenarios, warnings.
+
+Service:
+- src/funding_terminal/services/strategy_economics_service.py
+
+Service responsibilities:
+- Runs Stage 3.5 HedgeSizingService.
+- Uses Stage 3 executable VWAP prices from order book analysis.
+- Finds funding statistics by futures venue and futures instrument id.
+- Loads capital allocations to calculate total available capital.
+- Loads fee schedules for spot and futures legs.
+- Builds StrategyEconomicsInput.
+- Calls the pure domain calculation.
+
+5. Exact Formulas
+
+Expected events:
+expected_events = holding_days * estimated_events_per_day
+
+Funding income:
+funding_income = futures_notional * funding_rate_per_event * expected_events
+
+Funding scenario:
+BASE = 14d mean funding rate
+CONSERVATIVE = min(14d mean, 14d median)
+
+Entry fees:
+entry_fees = spot_entry_fee_from_stage_3_5 + futures_entry_fee
+futures_entry_fee = futures_notional * futures_entry_fee_rate
+
+Exit fees:
+spot_exit_fee = spot_notional * spot_exit_fee_rate
+futures_exit_fee = futures_notional * futures_exit_fee_rate
+exit_fees = spot_exit_fee + futures_exit_fee
+
+Basis PnL:
+S1 = S0 * (1 + exit_spot_move_rate)
+F1 = S1 * (1 + exit_basis)
+spot_pnl = spot_quantity * (S1 - S0)
+futures_short_pnl = futures_quantity * (F0 - F1)
+basis_pnl = spot_pnl + futures_short_pnl
+
+Net result:
+net_result = funding_income + basis_pnl - entry_fees - exit_fees
+
+Used capital:
+used_capital = spot_quote_used + futures_margin_required
+
+Return on used capital:
+return_on_used_capital = net_result / used_capital
+
+Return on total capital:
+return_on_total_capital = net_result / total_available_capital
+
+Break-even:
+daily_funding_income = futures_notional * funding_rate_per_event * estimated_events_per_day
+break_even_days = total_fees / daily_funding_income
+
+If daily_funding_income <= 0, break_even_days = None.
+
+6. Double Counting Spread/Slippage
+
+Stage 4 does not subtract spread or slippage as separate costs.
+
+Reason:
+Stage 3 executable VWAP already includes actual executable entry prices from order books:
+- Spot entry uses executable spot VWAP.
+- Futures entry uses executable futures VWAP.
+
+Therefore spread/slippage are already embedded in entry prices. Stage 4 uses these prices directly and only subtracts fees.
+
+Test coverage:
+- test_vwap_slippage_is_not_subtracted_again
+
+7. Basis Scenarios
+
+UNCHANGED:
+exit_basis = entry_basis
+For a matched hedge, basis PnL is approximately zero because the exit relationship is unchanged.
+
+CONVERGENCE:
+exit_basis = 0
+If entry basis was positive, convergence can add positive basis PnL for a short perpetual hedge.
+If entry basis was negative, convergence can be negative.
+
+ADVERSE:
+exit_basis = entry_basis + adverse_basis_change_rate
+Default adverse_basis_change_rate = 0.005 = 0.5%.
+This models basis moving against the strategy.
+
+Important:
+Entry basis is not treated as automatic profit. It becomes PnL only through an exit basis scenario.
+
+8. Price Invariance Test
+
+Test:
+Spot entry S0 = 100
+Futures entry F0 = 101
+Spot quantity = 20
+Futures quantity = 20
+Exit basis = 0
+Spot exit prices tested:
+- 80
+- 100
+- 120
+
+Result:
+Basis PnL is identical for all three spot exit prices:
+20 USDT
+
+Meaning:
+For a matched hedge and fixed exit basis, outright spot price move does not change basis PnL.
+
+9. Hedge Mismatch
+
+Economics uses actual Stage 3.5 sizing quantities:
+- spot_quantity
+- futures_quantity
+
+If they are not equal, price move exposure remains.
+
+Test example:
+spot_quantity = 20
+futures_quantity = 19
+exit_basis = 0
+
+Flat spot move:
+basis PnL = 19 USDT
+
+Spot +10%:
+basis PnL = 29 USDT
+
+Meaning:
+Mismatch is not hidden. It propagates into PnL through actual leg quantities.
+
+10. Funding Source For Cross-Exchange Route
+
+Funding source is the futures venue and futures instrument.
+
+Implementation:
+- StrategyRoute.funding_exchange returns route.futures_exchange.
+- StrategyEconomicsService calls FundingReportService.table_rows(exchange=route.futures_exchange).
+- It then matches row.futures_instrument_id == route.futures_instrument_id.
+
+Test coverage:
+- test_economics_service_uses_futures_instrument_funding_source
+
+This verifies Binance Spot -> Bybit Perp uses Bybit funding, not Binance spot venue.
+
+11. Fee Schedule Selection
+
+Service loads:
+FeeScheduleRepository.list_schedules()
+
+Then selects:
+- spot fee by route.spot_exchange + MarketType.SPOT
+- futures fee by route.futures_exchange + MarketType.PERPETUAL
+
+Current schedules are TIGER broker schedules. Effective key in the current system is:
+TIGER + exchange + market type
+
+Caveat:
+The Stage 4 helper currently selects by exchange + market_type and assumes the existing schedule set is TIGER-only. If non-TIGER schedules are added later, selection should explicitly filter execution_broker.
+
+12. Holding Periods
+
+Standard comparison periods:
+- 1 day
+- 3 days
+- 7 days
+- 14 days
+- 30 days
+
+Formula:
+expected_events = holding_days * estimated_events_per_day
+
+The selected calculation also supports a custom holding period from CLI/Web.
+
+13. Funding Edge Cases
+
+Negative funding:
+- funding_income becomes negative.
+- CONSERVATIVE uses min(mean, median), preserving negative sign.
+- break_even_days is unavailable if daily funding <= 0.
+
+Funding = 0:
+- funding_income = 0
+- break_even_days = unavailable
+
+Stale/partial funding data:
+- Calculation is still produced.
+- Warning is attached.
+
+Insufficient funding data:
+- Selected scenario is marked UNAVAILABLE.
+- Comparison/scenario rows are also marked UNAVAILABLE.
+- Warning: Insufficient funding history.
+
+14. Russian Web UI
+
+Localized pages/templates:
+- base navigation
+- dashboard
+- symbols
+- funding list
+- funding detail
+- routes
+- route detail
+- import
+- settings
+- relevant partial templates
+
+Technical values such as BINANCE, BYBIT, TAKER, MAKER, BASE, QUOTE remain unchanged where they are internal enum/form values.
+
+15. Live Smoke Examples
+
+Parameters:
+spot budget = 2000 USDT
+leverage = 2x
+holding period = 7 days
+funding scenario = BASE
+basis scenario = UNCHANGED
+
+15.1 BTC Binance Spot -> Binance Perp
+
+Route:
+route_id = 5
+BTC BINANCE Spot -> BINANCE Perp
+
+Live output:
+Spot VWAP = 64977.22000000000000000000001
+Futures VWAP = 64942.2
+Spot quantity = 0.030763071
+Futures quantity = 0.031
+Futures notional = 2013.2082 USDT
+Margin = 1006.6041 USDT
+Entry basis = -0.05389581148593307008209956%
+Funding rate = 0.0055985476190476%
+Funding source = BINANCE BTCUSDT
+Funding data quality = GOOD
+Funding 7d = 2.3669188146989919471672 USDT
+Entry fees = 1.65363161238 USDT
+Estimated exit fees = 1.65363161238 USDT
+Basis unchanged result = 0 USDT
+Basis convergence result = -1.08562000000000000000000031 USDT
+Net result unchanged = -0.9403444100610080528328 USDT
+Net result convergence = -2.02596441006100805283280031 USDT
+Break-even = 9.781004075656967977401111134 days
+Sizing status = HEDGE_MISMATCH_TOO_HIGH
+Economics status = MARGINAL
+
+Interpretation:
+Funding is positive, but fees exceed 7d funding in unchanged-basis scenario. Convergence is negative because entry basis is negative.
+
+15.2 ADA Binance Spot -> Bybit Perp
+
+Route:
+route_id = 2
+ADA BINANCE Spot -> BYBIT Perp
+
+Live output:
+Spot VWAP = 0.1963999999999999999999999999
+Futures VWAP = 0.1961
+Spot quantity = 0
+Futures quantity = 0
+Futures notional = 0 USDT
+Margin = 0 USDT
+Entry basis = -0.15274949083503054989816696%
+Funding rate = 0%
+Funding source = BYBIT ADAUSDT
+Funding data quality = GOOD
+Funding 7d = 0 USDT
+Entry fees = 0 USDT
+Estimated exit fees = 0 USDT
+Basis unchanged result = 0 USDT
+Basis convergence result = 0 USDT
+Net result unchanged = 0 USDT
+Net result convergence = 0 USDT
+Break-even = unavailable
+Sizing status = LIMITED_BY_FUTURES_MARGIN
+Economics status = UNAVAILABLE
+Warnings = Insufficient funding history.
+
+Interpretation:
+Route cannot be sized with current capital constraints, so economics result is unavailable even though market VWAP was captured.
+
+16. Validation Results
+
+Final Stage 4 validation results:
+
+pytest:
+162 passed
+
+ruff check .:
+All checks passed!
+
+mypy src:
+Success: no issues found in 48 source files
+
+17. git status --short
+
+ M README.md
+ M docs/STAGE_2_FUNDING_ANALYTICS.md
+ M pyproject.toml
+ M src/funding_terminal/__main__.py
+ M src/funding_terminal/config.py
+ M src/funding_terminal/domain/enums.py
+ M src/funding_terminal/domain/funding.py
+ M src/funding_terminal/exchange/binance/client.py
+ M src/funding_terminal/main.py
+ M src/funding_terminal/repositories/funding_repository.py
+ M src/funding_terminal/services/funding_service.py
+ M src/funding_terminal/web/routes.py
+ M src/funding_terminal/web/static/styles.css
+ M src/funding_terminal/web/templates/base.html
+ M src/funding_terminal/web/templates/dashboard.html
+ M src/funding_terminal/web/templates/funding.html
+ M src/funding_terminal/web/templates/funding_detail.html
+ M src/funding_terminal/web/templates/import.html
+ M src/funding_terminal/web/templates/partials/funding_content.html
+ M src/funding_terminal/web/templates/partials/import_result.html
+ M src/funding_terminal/web/templates/partials/settings_form.html
+ M src/funding_terminal/web/templates/partials/symbol_table.html
+ M src/funding_terminal/web/templates/settings.html
+ M src/funding_terminal/web/templates/symbols.html
+ M tests/test_cli_status.py
+ M tests/test_migrations.py
+ M tests/test_web_routes.py
+?? Status_Stage/
+?? docs/ARCHITECTURE_ROADMAP.md
+?? docs/STAGE_2_5_MULTI_EXCHANGE_FOUNDATION.md
+?? docs/STAGE_3_5_HEDGE_CAPITAL_ENGINE.md
+?? docs/STAGE_3_MARKET_MICROSTRUCTURE.md
+?? docs/STAGE_4_STRATEGY_ECONOMICS.md
+?? migrations/004_multi_exchange_foundation.sql
+?? migrations/005_market_microstructure.sql
+?? src/funding_terminal/domain/hedge_sizing.py
+?? src/funding_terminal/domain/market.py
+?? src/funding_terminal/domain/routes.py
+?? src/funding_terminal/domain/strategy_economics.py
+?? src/funding_terminal/exchange/base/
+?? src/funding_terminal/exchange/binance/adapter.py
+?? src/funding_terminal/exchange/bybit/
+?? src/funding_terminal/exchange/registry.py
+?? src/funding_terminal/repositories/exchange_repository.py
+?? src/funding_terminal/repositories/market_repository.py
+?? src/funding_terminal/services/exchange_service.py
+?? src/funding_terminal/services/hedge_sizing_service.py
+?? src/funding_terminal/services/market_service.py
+?? src/funding_terminal/services/strategy_economics_service.py
+?? src/funding_terminal/web/templates/route_detail.html
+?? src/funding_terminal/web/templates/routes.html
+?? tests/test_binance_adapter.py
+?? tests/test_bybit_adapter.py
+?? tests/test_exchange_services.py
+?? tests/test_hedge_sizing.py
+?? tests/test_hedge_sizing_service.py
+?? tests/test_market_domain.py
+?? tests/test_market_services.py
+?? tests/test_strategy_economics.py
+?? tests/test_strategy_economics_service.py
+
+18. git diff --stat
+
+ README.md                                          |  36 +-
+ docs/STAGE_2_FUNDING_ANALYTICS.md                  |   3 +
+ pyproject.toml                                     |   3 +-
+ src/funding_terminal/__main__.py                   | 454 +++++++++++++-
+ src/funding_terminal/config.py                     |  13 +-
+ src/funding_terminal/domain/enums.py               |  77 ++-
+ src/funding_terminal/domain/funding.py             |  46 +-
+ src/funding_terminal/exchange/binance/client.py    |  58 ++
+ src/funding_terminal/main.py                       |   5 +-
+ .../repositories/funding_repository.py             | 581 ++++++++++++++++--
+ src/funding_terminal/services/funding_service.py   | 235 +++++++-
+ src/funding_terminal/web/routes.py                 | 657 ++++++++++++++++++++-
+ src/funding_terminal/web/static/styles.css         |  18 +-
+ src/funding_terminal/web/templates/base.html       |  15 +-
+ src/funding_terminal/web/templates/dashboard.html  |  73 ++-
+ src/funding_terminal/web/templates/funding.html    |   8 +-
+ .../web/templates/funding_detail.html              | 121 +++-
+ src/funding_terminal/web/templates/import.html     |  13 +-
+ .../web/templates/partials/funding_content.html    |  66 ++-
+ .../web/templates/partials/import_result.html      |  23 +-
+ .../web/templates/partials/settings_form.html      |  42 +-
+ .../web/templates/partials/symbol_table.html       |  70 +--
+ src/funding_terminal/web/templates/settings.html   |   7 +-
+ src/funding_terminal/web/templates/symbols.html    |  20 +-
+ tests/test_cli_status.py                           |  22 +-
+ tests/test_migrations.py                           |  28 +-
+ tests/test_web_routes.py                           | 349 ++++++++++-
+ 27 files changed, 2700 insertions(+), 343 deletions(-)
+
+Note:
+Untracked files are not included in git diff --stat.
+
+19. Known Limitations
+
+- No execution.
+- No order placement.
+- No private exchange keys.
+- No broker/Tiger API integration.
+- No paper trading.
+- No persistent economics preview history.
+- No route ranking or optimizer.
+- No borrow, transfer, withdrawal, tax, liquidation, or operational risk model.
+- Exit fees use entry notional because exit prices are unknown.
+- Future funding is estimated from historical stats and is not guaranteed.
+- Adverse basis scenario uses a static configured shift, not a distribution.
+- Fee schedule selection should explicitly include execution_broker if non-TIGER schedules are added.
+
+20. Assumptions And Potentially Disputable Financial Logic
+
+- Funding uses futures notional as the planning base.
+- Funding estimates use 14d mean or conservative min(mean, median).
+- Holding events are estimated from estimated_events_per_day.
+- Exit fees use entry notional.
+- Exit spot move defaults to zero in normal UI/CLI scenario.
+- Basis convergence/adverse scenarios are deterministic, not probabilistic.
+- Stage 4 treats order book VWAP as the executable entry estimate, but it does not model real fill latency.
+- If sizing is unavailable, economics can only return UNAVAILABLE-style output.
+- Current status thresholds are simple:
+  POSITIVE >= marginal_net_return_rate
+  NEGATIVE <= -marginal_net_return_rate
+  otherwise MARGINAL
+
+Explicit Answers
+
+A. Can slippage be subtracted twice?
+No in the current Stage 4 path. Stage 4 uses executable VWAP prices and does not subtract slippage/spread again.
+
+B. Can entry basis be incorrectly treated as guaranteed profit?
+No. Entry basis is not booked as profit. Basis PnL is calculated only through exit basis scenarios.
+
+C. Is funding calculated from Futures Notional, not Margin/Total Capital?
+Yes. Formula uses futures_notional * funding_rate_per_event * expected_events.
+
+D. Is cross-exchange funding taken from Futures venue?
+Yes. The service filters funding rows by route.futures_exchange and matches route.futures_instrument_id.
+
+E. Does Used Capital avoid Futures Notional and use Margin instead?
+Yes. Used capital is spot quote used + futures margin required, not futures notional.

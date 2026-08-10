@@ -1,12 +1,13 @@
 # Funding Arbitrage Terminal
 
-Local FastAPI web application for research of a future delta-neutral Binance strategy:
+Local FastAPI web application for research of a future delta-neutral multi-exchange strategy:
 LONG Spot plus SHORT USDT-M Perpetual.
 
 Stage 1 imports a manual CSV/XLSX universe, checks Binance public metadata, stores mapped symbols
 in local PostgreSQL, and manages capital/fee settings. Stage 2 adds realized Binance USD-M funding
 history, current/last funding state, 7/14/30 day analytics, stability scoring, and funding-only
-planning estimates.
+planning estimates. Stage 2.5 adds Binance/Bybit normalized instruments, route generation, and
+per-exchange funding sync foundation. TIGER is tracked as the execution broker identity only.
 
 ## Windows Setup
 
@@ -44,14 +45,19 @@ Apply migrations and run checks:
 python -m funding_terminal migrate
 python -m funding_terminal check-db
 python -m funding_terminal check-binance
+python -m funding_terminal check-bybit
 ```
 
 Funding analytics:
 
 ```powershell
+python -m funding_terminal sync-instruments --all
+python -m funding_terminal routes --symbol ADA --spot-exchange BINANCE --futures-exchange BYBIT
 python -m funding_terminal sync-funding --symbols BTC,ETH,ADA,SOL --days 30
+python -m funding_terminal sync-funding --all-exchanges --symbols BTC,ETH,ADA,SOL --days 30
 python -m funding_terminal funding-status
 python -m funding_terminal funding-report --window 14 --limit 20 --sort stability
+python -m funding_terminal funding-report --exchange BYBIT --window 14
 ```
 
 Run the local app:
@@ -157,24 +163,25 @@ Funding CLI:
 ```text
 python -m funding_terminal sync-funding [--days 30] [--symbols BTC,ETH] [--current-only] [--history-only]
 python -m funding_terminal funding-status
-python -m funding_terminal funding-report [--window 14] [--limit 20] [--sort stability]
+python -m funding_terminal funding-report [--window 14] [--limit 20] [--sort stability] [--exchange BYBIT]
 ```
 
-Funding analytics uses realized Binance USD-M Futures funding payments from
-`GET /fapi/v1/fundingRate`, current/last funding state from `GET /fapi/v1/premiumIndex`, and
-funding interval overrides from `GET /fapi/v1/fundingInfo` when available. Rates are stored as
-decimal fractions, so `0.0001` is displayed as `0.0100%`.
+Funding analytics uses realized futures funding payments. Binance source endpoints are
+`GET /fapi/v1/fundingRate`, `GET /fapi/v1/premiumIndex`, and `GET /fapi/v1/fundingInfo`.
+Bybit source endpoints are public V5 `GET /v5/market/funding/history`,
+`GET /v5/market/tickers`, and `GET /v5/market/instruments-info`. Rates are stored as decimal
+fractions, so `0.0001` is displayed as `0.0100%`.
 
 Web routes:
 
 ```text
 /funding
 /funding/{base_asset}
+/routes
 ```
 
-The 30d Gross Funding Estimate is a planning estimate based on Max Hedged Notional from the capital
-model. It is not net profit; trading fees, basis, spread, slippage, and execution prices are not
-included in Stage 2.
+Funding rate estimates are not net profit; trading fees, basis, spread, slippage, execution prices,
+and route sizing are not included in Stage 2.5.
 
 Master menu:
 
@@ -266,6 +273,9 @@ notepad .env
 python -m funding_terminal migrate
 python -m funding_terminal check-db
 python -m funding_terminal check-binance
+python -m funding_terminal check-bybit
+python -m funding_terminal sync-instruments --all
+python -m funding_terminal routes
 python -m funding_terminal import-universe .\imports\universe.csv
 python -m funding_terminal refresh-universe
 python -m funding_terminal status
@@ -348,7 +358,7 @@ mypy src
 
 ## Stage 1 Scope
 
-This stage intentionally does not implement funding analytics, current funding, basis/spread,
-order book, liquidity, slippage, ranking, APR, expected PnL, leverage, liquidation, paper trading,
-real trading, API keys, WebSockets, collectors, schedulers, notifications, or multi-exchange logic.
+Stage 2.5 intentionally does not implement basis/spread, order book, liquidity, slippage, route
+sizing, expected PnL, liquidation, paper trading, real trading, API keys, WebSockets, collectors,
+schedulers, notifications, or Tiger API integration.
 # Funding

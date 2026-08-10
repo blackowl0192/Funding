@@ -4,23 +4,23 @@
 
 {% if result %}
   <section class="summary-strip">
-    <div><span>Total</span><strong>{{ result.total_rows }}</strong></div>
-    <div><span>Matched</span><strong class="positive">{{ result.matched_count }}</strong></div>
-    <div><span>Rejected</span><strong class="negative">{{ result.rejected_count }}</strong></div>
-    <div><span>Duplicates</span><strong>{{ result.duplicate_count }}</strong></div>
-    <div><span>Invalid</span><strong>{{ result.invalid_count }}</strong></div>
+    <div><span>Всего</span><strong>{{ result.total_rows }}</strong></div>
+    <div><span>Совпало</span><strong class="positive">{{ result.matched_count }}</strong></div>
+    <div><span>Отклонено</span><strong class="negative">{{ result.rejected_count }}</strong></div>
+    <div><span>Дубликаты</span><strong>{{ result.duplicate_count }}</strong></div>
+    <div><span>Невалидные</span><strong>{{ result.invalid_count }}</strong></div>
   </section>
 
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>Base Asset</th>
+          <th>Базовый актив</th>
           <th>Spot</th>
           <th>Futures</th>
-          <th>Eligible</th>
-          <th>Status</th>
-          <th>Reason</th>
+          <th>Подходит</th>
+          <th>Статус</th>
+          <th>Причина</th>
         </tr>
       </thead>
       <tbody>
@@ -37,10 +37,10 @@
             </td>
             <td>
               <span class="badge {% if entry.strategy_eligible %}ok{% else %}error{% endif %}">
-                {{ "YES" if entry.strategy_eligible else "NO" }}
+                {{ entry.strategy_eligible|yes_no_ru }}
               </span>
             </td>
-            <td><span class="badge status">{{ entry.mapping_status.value }}</span></td>
+            <td><span class="badge status">{{ entry.mapping_status|status_ru }}</span></td>
             <td>{{ entry.mapping_reason }}</td>
           </tr>
         {% endfor %}
@@ -48,4 +48,3 @@
     </table>
   </div>
 {% endif %}
-

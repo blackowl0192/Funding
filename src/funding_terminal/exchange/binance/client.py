@@ -79,6 +79,64 @@ class BinancePublicClient:
             "fundingInfo",
         )
 
+    async def get_spot_book_ticker(
+        self,
+        symbol: str | None = None,
+    ) -> Sequence[Mapping[str, object]]:
+        payload = await self._get_json_any(
+            self._settings.binance_spot_base_url,
+            "/api/v3/ticker/bookTicker",
+            "spot bookTicker",
+            params={"symbol": symbol} if symbol else None,
+        )
+        if isinstance(payload, list):
+            return cast(Sequence[Mapping[str, object]], payload)
+        if isinstance(payload, dict):
+            return (cast(Mapping[str, object], payload),)
+        raise BinanceUnavailableError("Binance spot bookTicker returned invalid JSON.")
+
+    async def get_futures_book_ticker(
+        self,
+        symbol: str | None = None,
+    ) -> Sequence[Mapping[str, object]]:
+        payload = await self._get_json_any(
+            self._settings.binance_futures_base_url,
+            "/fapi/v1/ticker/bookTicker",
+            "futures bookTicker",
+            params={"symbol": symbol} if symbol else None,
+        )
+        if isinstance(payload, list):
+            return cast(Sequence[Mapping[str, object]], payload)
+        if isinstance(payload, dict):
+            return (cast(Mapping[str, object], payload),)
+        raise BinanceUnavailableError("Binance futures bookTicker returned invalid JSON.")
+
+    async def get_spot_depth(
+        self,
+        symbol: str,
+        *,
+        limit: int = 100,
+    ) -> Mapping[str, object]:
+        return await self._get_json(
+            self._settings.binance_spot_base_url,
+            "/api/v3/depth",
+            f"{symbol} spot depth",
+            params={"symbol": symbol, "limit": limit},
+        )
+
+    async def get_futures_depth(
+        self,
+        symbol: str,
+        *,
+        limit: int = 100,
+    ) -> Mapping[str, object]:
+        return await self._get_json(
+            self._settings.binance_futures_base_url,
+            "/fapi/v1/depth",
+            f"{symbol} futures depth",
+            params={"symbol": symbol, "limit": limit},
+        )
+
     async def load_exchange_metadata(self) -> ExchangeMetadata:
         spot_payload, futures_payload = await asyncio.gather(
             self.get_spot_exchange_info(),

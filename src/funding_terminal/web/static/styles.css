@@ -415,8 +415,19 @@ select {
 }
 
 .funding-filters {
-  grid-template-columns: 220px 180px auto;
-  max-width: 560px;
+  grid-template-columns: 220px 180px 180px auto;
+  max-width: 780px;
+}
+
+.economics-filters {
+  grid-template-columns: repeat(5, minmax(140px, 1fr)) auto;
+  max-width: none;
+}
+
+.assumption-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
 }
 
 .table-wrap {
@@ -594,7 +605,8 @@ tr:hover td {
   }
 
   .filters,
-  .funding-filters {
+  .funding-filters,
+  .economics-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
