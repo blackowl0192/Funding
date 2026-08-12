@@ -118,6 +118,21 @@ async def test_missing_fee_schedule_makes_economics_unavailable() -> None:
     assert any("TIGER BYBIT PERPETUAL" in item for item in computation.economics.warnings)
 
 
+@pytest.mark.asyncio
+async def test_review_required_bybit_fee_blocks_economics() -> None:
+    computation = await _calculate(
+        fee_schedules=(
+            _spot_schedule(Decimal("0.001")),
+            _futures_schedule(Decimal("0"), review_required=True),
+        )
+    )
+
+    assert computation.economics.selected.status == EconomicsStatus.UNAVAILABLE
+    assert any(
+        "FEE_SCHEDULE_REVIEW_REQUIRED" in item for item in computation.economics.warnings
+    )
+
+
 async def _calculate(
     *,
     fee_schedules: tuple[FeeSchedule, ...] | None = None,
@@ -386,6 +401,7 @@ def _futures_schedule(
     taker_fee: Decimal,
     *,
     broker=ExecutionBroker.TIGER,  # noqa: ANN001
+    review_required: bool = False,
 ) -> FeeSchedule:
     return FeeSchedule(
         execution_broker=broker,
@@ -395,5 +411,5 @@ def _futures_schedule(
         taker_base_fee=taker_fee,
         discount_rate=Decimal("0"),
         rebate_rate=None,
-        fee_review_required=False,
+        fee_review_required=review_required,
     )

@@ -242,6 +242,16 @@ def test_planning_funding_income_uses_max_hedged_notional() -> None:
         exit_short_window_events=3,
         watch_short_mean_threshold=Decimal("0.00005"),
         funding_trend_tolerance_rate=Decimal("0.00005"),
+        candidate_history_days=14,
+        candidate_min_mean_funding_rate=Decimal("0"),
+        candidate_min_median_funding_rate=Decimal("0"),
+        candidate_min_positive_ratio=Decimal("0.70"),
+        candidate_min_stability_score=Decimal("60"),
+        candidate_min_funding_events=30,
+        candidate_allow_current_negative=True,
+        candidate_max_current_negative_rate=Decimal("-0.0001"),
+        candidate_require_good_data_quality=True,
+        candidate_bootstrap_history_days=30,
     )
 
     assert settings.max_futures_notional == Decimal("2800")

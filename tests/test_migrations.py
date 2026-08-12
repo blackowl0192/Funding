@@ -16,12 +16,14 @@ def test_discover_migrations_sorted_by_numeric_prefix(tmp_path: Path) -> None:
 def test_project_migrations_include_capital_and_fee_model() -> None:
     migrations = discover_migrations(Path("migrations"))
 
-    assert [migration.version for migration in migrations] == [1, 2, 3, 4, 5, 6]
+    assert [migration.version for migration in migrations] == [1, 2, 3, 4, 5, 6, 7, 8]
     assert migrations[1].name == "002_capital_and_fee_model.sql"
     assert migrations[2].name == "003_funding_analytics.sql"
     assert migrations[3].name == "004_multi_exchange_foundation.sql"
     assert migrations[4].name == "005_market_microstructure.sql"
     assert migrations[5].name == "006_funding_exit_settings.sql"
+    assert migrations[6].name == "007_funding_settlement_observations.sql"
+    assert migrations[7].name == "008_funding_candidates.sql"
 
 
 def test_capital_fee_migration_is_idempotent_sql() -> None:
@@ -75,3 +77,29 @@ def test_funding_exit_settings_migration_adds_config_fields() -> None:
     assert "ADD COLUMN IF NOT EXISTS exit_short_window_events" in sql
     assert "ADD COLUMN IF NOT EXISTS funding_trend_tolerance_rate" in sql
     assert "trading_settings_exit_persistence_valid" in sql
+
+
+def test_funding_observer_migration_creates_compact_settlement_table() -> None:
+    sql = Path("migrations/007_funding_settlement_observations.sql").read_text(
+        encoding="utf-8"
+    )
+
+    assert "CREATE TABLE IF NOT EXISTS funding_settlement_observations" in sql
+    assert "futures_instrument_id BIGINT NOT NULL" in sql
+    assert "promised_funding_rate NUMERIC(38,18)" in sql
+    assert "realized_funding_rate NUMERIC(38,18)" in sql
+    assert "UNIQUE(futures_instrument_id, funding_time)" in sql
+    assert "idx_funding_settlement_observations_time" in sql
+    assert "idx_funding_settlement_observations_realized_due" in sql
+
+
+def test_funding_candidates_migration_creates_current_state_tables() -> None:
+    sql = Path("migrations/008_funding_candidates.sql").read_text(encoding="utf-8")
+
+    assert "ADD COLUMN IF NOT EXISTS candidate_history_days" in sql
+    assert "CREATE TABLE IF NOT EXISTS funding_candidate_refresh_runs" in sql
+    assert "CREATE TABLE IF NOT EXISTS funding_candidate_venue_evaluations" in sql
+    assert "CREATE TABLE IF NOT EXISTS funding_candidates" in sql
+    assert "UNIQUE(symbol_id, futures_instrument_id)" in sql
+    assert "UNIQUE(base_asset)" in sql
+    assert "idx_funding_candidates_status_score" in sql

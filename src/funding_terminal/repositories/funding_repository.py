@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from funding_terminal.db.database import Database
-from funding_terminal.domain.enums import Exchange
+from funding_terminal.domain.enums import Exchange, PromisedFundingStatus, RealizedFundingStatus
 from funding_terminal.domain.funding import (
     ZERO,
     DataQuality,
@@ -19,6 +19,10 @@ from funding_terminal.domain.funding import (
     FundingTableRow,
     FundingTrend,
     planning_funding_income_30d,
+)
+from funding_terminal.domain.funding_observer import (
+    FundingObserverSummary,
+    FundingSettlementObservation,
 )
 from funding_terminal.domain.models import TradingSettings
 
@@ -345,6 +349,40 @@ class FundingCurrentRepository:
             symbol_id,
         )
         return _current_from_row(row) if row is not None else None
+
+    async def list_for_symbols(
+        self,
+        symbols: Sequence[FundingSymbol],
+    ) -> tuple[FundingCurrent, ...]:
+        instrument_ids = [
+            symbol.futures_instrument_id
+            for symbol in symbols
+            if symbol.futures_instrument_id is not None
+        ]
+        if not instrument_ids:
+            return ()
+        rows = await self._db.fetch(
+            """
+            SELECT c.symbol_id,
+                   c.futures_symbol,
+                   c.mark_price,
+                   c.index_price,
+                   c.last_funding_rate,
+                   c.next_funding_time,
+                   c.interest_rate,
+                   c.funding_interval_hours,
+                   c.updated_at,
+                   c.exchange_id,
+                   c.futures_instrument_id,
+                   e.code AS exchange_code
+            FROM funding_current c
+            LEFT JOIN exchanges e ON e.id = c.exchange_id
+            WHERE c.futures_instrument_id = ANY($1::bigint[])
+            ORDER BY c.next_funding_time NULLS LAST, c.futures_symbol
+            """,
+            instrument_ids,
+        )
+        return tuple(_current_from_row(row) for row in rows)
 
 
 class FundingStatisticsRepository:
@@ -735,6 +773,235 @@ class FundingStatisticsRepository:
         return tuple(_table_row_from_row(row, settings) for row in rows)
 
 
+class FundingSettlementObservationRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def ensure_pending(self, current_items: Sequence[FundingCurrent]) -> int:
+        created = 0
+        for item in current_items:
+            if item.futures_instrument_id is None or item.next_funding_time is None:
+                continue
+            row_id = await self._db.fetchval(
+                """
+                INSERT INTO funding_settlement_observations (
+                    futures_instrument_id,
+                    funding_time,
+                    promised_status,
+                    realized_status,
+                    updated_at
+                )
+                VALUES ($1, $2, 'PENDING', 'PENDING', NOW())
+                ON CONFLICT (futures_instrument_id, funding_time) DO NOTHING
+                RETURNING id
+                """,
+                item.futures_instrument_id,
+                item.next_funding_time,
+            )
+            if row_id is not None:
+                created += 1
+        return created
+
+    async def capture_promised(
+        self,
+        *,
+        futures_instrument_id: int,
+        funding_time: datetime,
+        promised_funding_rate: Decimal,
+        observed_at: datetime,
+    ) -> bool:
+        value = await self._db.fetchval(
+            """
+            UPDATE funding_settlement_observations
+            SET promised_funding_rate = $3,
+                promised_observed_at = $4,
+                promised_status = 'CAPTURED',
+                updated_at = NOW()
+            WHERE futures_instrument_id = $1
+              AND funding_time = $2
+              AND promised_status = 'PENDING'
+            RETURNING id
+            """,
+            futures_instrument_id,
+            funding_time,
+            promised_funding_rate,
+            observed_at,
+        )
+        return value is not None
+
+    async def mark_missed_promised(self, now: datetime) -> int:
+        rows = await self._db.fetch(
+            """
+            UPDATE funding_settlement_observations
+            SET promised_status = 'MISSED',
+                updated_at = NOW()
+            WHERE promised_status = 'PENDING'
+              AND funding_time <= $1
+            RETURNING id
+            """,
+            now,
+        )
+        return len(rows)
+
+    async def list_due_realized(
+        self,
+        now: datetime,
+        *,
+        limit: int = 50,
+    ) -> tuple[FundingSettlementObservation, ...]:
+        rows = await self._db.fetch(
+            """
+            SELECT fso.*,
+                   ei.exchange_id,
+                   ei.exchange_symbol AS futures_symbol,
+                   ei.base_asset,
+                   e.code AS exchange_code
+            FROM funding_settlement_observations fso
+            JOIN exchange_instruments ei ON ei.id = fso.futures_instrument_id
+            JOIN exchanges e ON e.id = ei.exchange_id
+            WHERE fso.funding_time <= $1
+              AND fso.realized_status IN ('PENDING', 'NOT_FOUND', 'FAILED')
+            ORDER BY fso.funding_time ASC
+            LIMIT $2
+            """,
+            now,
+            limit,
+        )
+        return tuple(_observation_from_row(row) for row in rows)
+
+    async def confirm_realized(
+        self,
+        *,
+        futures_instrument_id: int,
+        funding_time: datetime,
+        realized_funding_rate: Decimal,
+        observed_at: datetime,
+    ) -> None:
+        await self._db.execute(
+            """
+            UPDATE funding_settlement_observations
+            SET realized_funding_rate = $3,
+                realized_observed_at = $4,
+                realized_status = 'CONFIRMED',
+                updated_at = NOW()
+            WHERE futures_instrument_id = $1
+              AND funding_time = $2
+            """,
+            futures_instrument_id,
+            funding_time,
+            realized_funding_rate,
+            observed_at,
+        )
+
+    async def mark_realized_not_found(
+        self,
+        *,
+        futures_instrument_id: int,
+        funding_time: datetime,
+        observed_at: datetime,
+    ) -> None:
+        await self._db.execute(
+            """
+            UPDATE funding_settlement_observations
+            SET realized_status = 'NOT_FOUND',
+                realized_observed_at = $3,
+                updated_at = NOW()
+            WHERE futures_instrument_id = $1
+              AND funding_time = $2
+              AND realized_status <> 'CONFIRMED'
+            """,
+            futures_instrument_id,
+            funding_time,
+            observed_at,
+        )
+
+    async def mark_realized_failed(
+        self,
+        *,
+        futures_instrument_id: int,
+        funding_time: datetime,
+        observed_at: datetime,
+    ) -> None:
+        await self._db.execute(
+            """
+            UPDATE funding_settlement_observations
+            SET realized_status = 'FAILED',
+                realized_observed_at = $3,
+                updated_at = NOW()
+            WHERE futures_instrument_id = $1
+              AND funding_time = $2
+              AND realized_status <> 'CONFIRMED'
+            """,
+            futures_instrument_id,
+            funding_time,
+            observed_at,
+        )
+
+    async def summary(self, *, tracked_instruments: int = 0) -> FundingObserverSummary:
+        row = await self._db.fetchrow(
+            """
+            SELECT COUNT(*) FILTER (WHERE promised_status = 'PENDING')::int
+                       AS pending_promised,
+                   COUNT(*) FILTER (WHERE promised_status = 'CAPTURED')::int
+                       AS captured_promised,
+                   COUNT(*) FILTER (WHERE promised_status = 'MISSED')::int
+                       AS missed_promised,
+                   COUNT(*) FILTER (WHERE realized_status = 'PENDING')::int
+                       AS pending_realized,
+                   COUNT(*) FILTER (WHERE realized_status = 'CONFIRMED')::int
+                       AS confirmed_realized,
+                   MAX(updated_at) AS last_observation,
+                   MIN(funding_time) FILTER (
+                       WHERE promised_status = 'PENDING'
+                          OR realized_status = 'PENDING'
+                   ) AS next_due_settlement
+            FROM funding_settlement_observations
+            """
+        )
+        if row is None:
+            return FundingObserverSummary(tracked_instruments, 0, 0, 0, 0, 0, None, None)
+        return FundingObserverSummary(
+            tracked_instruments=tracked_instruments,
+            pending_promised=_int(row["pending_promised"] or 0),
+            captured_promised=_int(row["captured_promised"] or 0),
+            missed_promised=_int(row["missed_promised"] or 0),
+            pending_realized=_int(row["pending_realized"] or 0),
+            confirmed_realized=_int(row["confirmed_realized"] or 0),
+            last_observation=_datetime_or_none(row["last_observation"]),
+            next_due_settlement=_datetime_or_none(row["next_due_settlement"]),
+        )
+
+    async def list_recent(
+        self,
+        *,
+        limit: int = 50,
+        futures_instrument_id: int | None = None,
+    ) -> tuple[FundingSettlementObservation, ...]:
+        params: list[object] = []
+        where = ""
+        if futures_instrument_id is not None:
+            params.append(futures_instrument_id)
+            where = "WHERE fso.futures_instrument_id = $1"
+        params.append(limit)
+        rows = await self._db.fetch(
+            f"""
+            SELECT fso.*,
+                   ei.exchange_id,
+                   ei.exchange_symbol AS futures_symbol,
+                   ei.base_asset,
+                   e.code AS exchange_code
+            FROM funding_settlement_observations fso
+            JOIN exchange_instruments ei ON ei.id = fso.futures_instrument_id
+            JOIN exchanges e ON e.id = ei.exchange_id
+            {where}
+            ORDER BY fso.funding_time DESC
+            LIMIT ${len(params)}
+            """,
+            *params,
+        )
+        return tuple(_observation_from_row(row) for row in rows)
+
+
 class FundingSyncRepository:
     def __init__(self, db: Database) -> None:
         self._db = db
@@ -1023,6 +1290,26 @@ def _symbol_from_row(row: Mapping[str, object]) -> FundingSymbol:
         exchange_id=_int_or_none(_row_get(row, "exchange_id")),
         futures_instrument_id=_int_or_none(_row_get(row, "futures_instrument_id")),
         quote_asset=str(_row_get(row, "quote_asset", "USDT")),
+    )
+
+
+def _observation_from_row(row: Mapping[str, object]) -> FundingSettlementObservation:
+    return FundingSettlementObservation(
+        id=_int_or_none(_row_get(row, "id")),
+        futures_instrument_id=_int(row["futures_instrument_id"]),
+        exchange=Exchange(str(_row_get(row, "exchange_code", Exchange.BINANCE.value))),
+        exchange_id=_int_or_none(_row_get(row, "exchange_id")),
+        base_asset=_str_or_none(_row_get(row, "base_asset")),
+        futures_symbol=_str_or_none(_row_get(row, "futures_symbol")),
+        funding_time=_datetime(row["funding_time"]),
+        promised_funding_rate=_decimal_or_none(row["promised_funding_rate"]),
+        promised_observed_at=_datetime_or_none(row["promised_observed_at"]),
+        realized_funding_rate=_decimal_or_none(row["realized_funding_rate"]),
+        realized_observed_at=_datetime_or_none(row["realized_observed_at"]),
+        promised_status=PromisedFundingStatus(str(row["promised_status"])),
+        realized_status=RealizedFundingStatus(str(row["realized_status"])),
+        created_at=_datetime_or_none(_row_get(row, "created_at")),
+        updated_at=_datetime_or_none(_row_get(row, "updated_at")),
     )
 
 

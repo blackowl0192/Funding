@@ -85,6 +85,71 @@ class SymbolRepository:
             ),
         )
 
+    async def upsert_discovered_assets(self, base_assets: tuple[str, ...]) -> None:
+        if not base_assets:
+            return
+        await self._db.executemany(
+            """
+            INSERT INTO symbols (
+                base_asset,
+                quote_asset,
+                spot_symbol,
+                futures_symbol,
+                spot_status,
+                futures_status,
+                mapping_status,
+                mapping_reason,
+                strategy_eligible,
+                enabled,
+                exchange,
+                last_checked_at,
+                updated_at
+            )
+            VALUES (
+                $1, 'USDT', $2, $2, 'DISCOVERED', 'DISCOVERED',
+                'MATCHED', 'Discovered automatically from exchange metadata.',
+                TRUE, TRUE, 'BINANCE', NOW(), NOW()
+            )
+            ON CONFLICT (exchange, base_asset) DO UPDATE SET
+                quote_asset = 'USDT',
+                mapping_status = 'MATCHED',
+                mapping_reason = 'Discovered automatically from exchange metadata.',
+                strategy_eligible = TRUE,
+                last_checked_at = NOW(),
+                updated_at = NOW()
+            """,
+            tuple((base_asset, f"{base_asset}USDT") for base_asset in base_assets),
+        )
+
+    async def update_route_eligibility(self, routed_assets: tuple[str, ...]) -> None:
+        await self._db.execute(
+            """
+            UPDATE symbols
+            SET strategy_eligible = base_asset = ANY($1::text[]),
+                updated_at = NOW()
+            WHERE exchange = 'BINANCE'
+            """,
+            list(routed_assets),
+        )
+
+    async def list_canonical_assets(
+        self,
+        base_assets: tuple[str, ...] | None = None,
+    ) -> tuple[tuple[int, str], ...]:
+        filter_values = list(base_assets or ()) or None
+        rows = await self._db.fetch(
+            """
+            SELECT id, base_asset
+            FROM symbols
+            WHERE exchange = 'BINANCE'
+              AND enabled = TRUE
+              AND ($1::text[] IS NULL OR base_asset = ANY($1::text[]))
+            ORDER BY base_asset
+            """,
+            filter_values,
+        )
+        return tuple((int(row["id"]), str(row["base_asset"])) for row in rows)
+
     async def list_symbols(
         self,
         *,

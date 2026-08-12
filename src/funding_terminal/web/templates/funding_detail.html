@@ -53,6 +53,45 @@
   </article>
 </section>
 
+<section class="panel">
+  <div class="section-header">
+    <h2>Последние расчёты обещанного и фактического фандинга</h2>
+    <span class="muted">Обещанный фандинг фиксируется только перед временем расчёта</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Funding Time</th>
+          <th>Promised</th>
+          <th>Realized</th>
+          <th>Difference</th>
+          <th>Статус</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in observations %}
+          <tr>
+            <td class="small-value">{{ item.funding_time|utc }}</td>
+            <td class="mono">
+              {% if item.promised_funding_rate is none and item.promised_status.value == "MISSED" %}
+                Не зафиксирован
+              {% else %}
+                {{ item.promised_funding_rate|rate }}
+              {% endif %}
+            </td>
+            <td class="mono">{{ item.realized_funding_rate|rate }}</td>
+            <td class="mono">{{ item.funding_difference|rate }}</td>
+            <td>{{ item.promised_status|status_ru }} / {{ item.realized_status|status_ru }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="5" class="empty-state">Settlement-наблюдений пока нет.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
 <section class="metric-grid primary-window">
   {% for window in [7, 14, 30] %}
     {% set stats = stats_by_window.get(window) %}

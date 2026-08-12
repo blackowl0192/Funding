@@ -34,12 +34,32 @@ class FakeDb:
                 "futures_maker_base_fee": Decimal("0.0002"),
                 "futures_taker_base_fee": Decimal("0.0005"),
                 "fee_discount_rate": Decimal("0.45"),
-                "default_execution_mode": ExecutionMode.MAKER.value,
+                "default_execution_mode": ExecutionMode.TAKER.value,
                 "exit_negative_events_threshold": 3,
                 "exit_min_positive_persistence": Decimal("0.50"),
                 "exit_short_window_events": 3,
                 "watch_short_mean_threshold": Decimal("0.00005"),
                 "funding_trend_tolerance_rate": Decimal("0.00005"),
+                "candidate_history_days": 14,
+                "candidate_min_mean_funding_rate": Decimal("0"),
+                "candidate_min_median_funding_rate": Decimal("0"),
+                "candidate_min_positive_ratio": Decimal("0.70"),
+                "candidate_min_stability_score": Decimal("60"),
+                "candidate_min_funding_events": 30,
+                "candidate_allow_current_negative": True,
+                "candidate_max_current_negative_rate": Decimal("-0.0001"),
+                "candidate_require_good_data_quality": True,
+                "candidate_bootstrap_history_days": 30,
+            }
+        if "FROM funding_candidates" in query:
+            return {
+                "discovered_assets": 2,
+                "assets_with_routes": 2,
+                "funding_eligible": 1,
+                "ready_for_analysis": 1,
+                "rejected": 1,
+                "last_refresh": datetime.now(UTC),
+                "last_successful_funding_sync": datetime.now(UTC),
             }
         if "AS tracked" in query:
             return {
@@ -122,6 +142,82 @@ class FakeDb:
                 for route_id, snapshot in self.route_market_snapshots.items()
                 if route_id in route_ids
             ]
+        if "FROM funding_settlement_observations fso" in query:
+            return [
+                {
+                    "id": 1,
+                    "futures_instrument_id": 21,
+                    "exchange_id": 2,
+                    "futures_symbol": "BTCUSDT",
+                    "base_asset": "BTC",
+                    "exchange_code": "BYBIT",
+                    "funding_time": datetime.now(UTC),
+                    "promised_funding_rate": Decimal("0.00052"),
+                    "promised_observed_at": datetime.now(UTC),
+                    "realized_funding_rate": Decimal("0.00047"),
+                    "realized_observed_at": datetime.now(UTC),
+                    "promised_status": "CAPTURED",
+                    "realized_status": "CONFIRMED",
+                    "created_at": datetime.now(UTC),
+                    "updated_at": datetime.now(UTC),
+                }
+            ]
+        if "FROM funding_candidates" in query:
+            rows = [
+                {
+                    "symbol_id": 1,
+                    "base_asset": "BTC",
+                    "best_futures_instrument_id": 21,
+                    "best_futures_exchange": "BYBIT",
+                    "best_futures_symbol": "BTCUSDT",
+                    "status": "READY_FOR_ANALYSIS",
+                    "rejection_reason": None,
+                    "reliability": "HIGH",
+                    "funding_score": Decimal("91.50"),
+                    "stability_component": Decimal("95"),
+                    "positive_ratio_component": Decimal("100"),
+                    "funding_strength_component": Decimal("80"),
+                    "trend_component": Decimal("70"),
+                    "current_funding_rate": Decimal("0.0001"),
+                    "mean_funding_rate": Decimal("0.0001"),
+                    "median_funding_rate": Decimal("0.0001"),
+                    "positive_ratio": Decimal("1"),
+                    "stability_score": Decimal("95"),
+                    "trend": "STABLE",
+                    "funding_event_count": 42,
+                    "available_routes_count": 2,
+                    "analysis_ready_routes_count": 1,
+                    "evaluated_at": datetime.now(UTC),
+                },
+                {
+                    "symbol_id": 2,
+                    "base_asset": "ETH",
+                    "best_futures_instrument_id": None,
+                    "best_futures_exchange": None,
+                    "best_futures_symbol": None,
+                    "status": "REJECTED",
+                    "rejection_reason": "NO_AVAILABLE_ROUTE",
+                    "reliability": "LOW",
+                    "funding_score": Decimal("0"),
+                    "stability_component": Decimal("0"),
+                    "positive_ratio_component": Decimal("0"),
+                    "funding_strength_component": Decimal("0"),
+                    "trend_component": Decimal("0"),
+                    "current_funding_rate": None,
+                    "mean_funding_rate": None,
+                    "median_funding_rate": None,
+                    "positive_ratio": None,
+                    "stability_score": None,
+                    "trend": None,
+                    "funding_event_count": 0,
+                    "available_routes_count": 0,
+                    "analysis_ready_routes_count": 0,
+                    "evaluated_at": datetime.now(UTC),
+                },
+            ]
+            if "WHERE status IN" in query:
+                return rows[:1]
+            return rows
         if "FROM exchange_fee_schedules fs" in query:
             return [
                 {
@@ -541,13 +637,25 @@ def test_dashboard_200() -> None:
     response = _client().get("/")
     assert response.status_code == 200
     assert "Funding Arbitrage Terminal" in response.text
+    assert "Обзор" in response.text
+    assert "Рћ" not in response.text
 
 
 def test_symbols_200() -> None:
     response = _client().get("/symbols")
     assert response.status_code == 200
     assert "BTC" in response.text
-    assert "Стабильность funding 14д" in response.text
+    assert "Оценка фандинга" in response.text
+    assert "Подходящие по фандингу" in response.text
+
+
+def test_symbols_hide_rejected_by_default_and_can_show_them() -> None:
+    default_response = _client().get("/symbols")
+    rejected_response = _client().get("/symbols?filter=rejected")
+
+    assert "ETH" not in default_response.text
+    assert "ETH" in rejected_response.text
+    assert "Нет доступного маршрута" in rejected_response.text
 
 
 def test_funding_200() -> None:
@@ -556,6 +664,7 @@ def test_funding_200() -> None:
     assert "Фандинг" in response.text
     assert "Средний за 14 дней" in response.text
     assert "Оценка funding rate 30д" in response.text
+    assert "История обещанного и фактического фандинга" in response.text
 
 
 def test_funding_detail_200() -> None:
@@ -563,13 +672,15 @@ def test_funding_detail_200() -> None:
     assert response.status_code == 200
     assert "Текущий funding" in response.text
     assert "Доступность на биржах" in response.text
+    assert "Последние расчёты обещанного и фактического фандинга" in response.text
     assert "Реализованные платежи funding" in response.text
 
 
 def test_routes_200() -> None:
     response = _client().get("/routes")
     assert response.status_code == 200
-    assert "Подходящие маршруты" in response.text
+    assert "Доступные маршруты" in response.text
+    assert "Плановая готовность" in response.text
     assert "TIGER" in response.text
 
 
@@ -581,6 +692,7 @@ def test_route_detail_200() -> None:
     assert "Экономика сделки" in response.text
     assert "Состояние фандинга" in response.text
     assert "Оценка удержания" in response.text
+    assert "Плановая готовность" in response.text
     assert "Наблюдать" in response.text
 
 
@@ -652,6 +764,7 @@ def test_settings_200() -> None:
     assert "Свободный резерв" in response.text
     assert "Макс. hedged notional" in response.text
     assert "Удержание по funding" in response.text
+    assert "Bybit Spot комиссии" in response.text
 
 
 def test_settings_saves_budgets() -> None:

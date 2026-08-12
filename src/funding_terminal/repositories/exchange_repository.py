@@ -175,6 +175,7 @@ class ExchangeInstrumentRepository:
               AND ei.status = 'TRADING'
               AND ei.trading_allowed = TRUE
               AND ($1 <> 'PERPETUAL' OR ei.contract_type = 'PERPETUAL')
+              AND ($1 <> 'PERPETUAL' OR ei.margin_asset = 'USDT')
               AND ($2::text[] IS NULL OR e.code = ANY($2::text[]))
             ORDER BY ei.base_asset, e.code, ei.market_type
             """,
@@ -182,6 +183,35 @@ class ExchangeInstrumentRepository:
             exchange_filter,
         )
         return tuple(_instrument_from_row(row) for row in rows)
+
+    async def list_discovered_base_assets(
+        self,
+        *,
+        exchanges: Sequence[Exchange] | None = None,
+    ) -> tuple[str, ...]:
+        exchange_filter = _exchange_values(exchanges)
+        rows = await self._db.fetch(
+            """
+            SELECT DISTINCT ei.base_asset
+            FROM exchange_instruments ei
+            JOIN exchanges e ON e.id = ei.exchange_id
+            WHERE ei.quote_asset = 'USDT'
+              AND ei.status = 'TRADING'
+              AND ei.trading_allowed = TRUE
+              AND (
+                  ei.market_type = 'SPOT'
+                  OR (
+                      ei.market_type = 'PERPETUAL'
+                      AND ei.contract_type = 'PERPETUAL'
+                      AND ei.margin_asset = 'USDT'
+                  )
+              )
+              AND ($1::text[] IS NULL OR e.code = ANY($1::text[]))
+            ORDER BY ei.base_asset
+            """,
+            exchange_filter,
+        )
+        return tuple(str(row["base_asset"]) for row in rows)
 
     async def get_by_ids(
         self,
@@ -543,6 +573,42 @@ class FeeScheduleRepository:
                 fee_review_required=bool(row["fee_review_required"]),
             )
             for row in rows
+        )
+
+    async def update_schedule(self, schedule: FeeSchedule) -> None:
+        await self._db.execute(
+            """
+            INSERT INTO exchange_fee_schedules (
+                execution_broker,
+                exchange_id,
+                market_type,
+                maker_base_fee,
+                taker_base_fee,
+                discount_rate,
+                rebate_rate,
+                fee_review_required,
+                updated_at
+            )
+            SELECT $1, e.id, $3, $4, $5, $6, $7, $8, NOW()
+            FROM exchanges e
+            WHERE e.code = $2
+            ON CONFLICT (execution_broker, exchange_id, market_type)
+            DO UPDATE SET
+                maker_base_fee = EXCLUDED.maker_base_fee,
+                taker_base_fee = EXCLUDED.taker_base_fee,
+                discount_rate = EXCLUDED.discount_rate,
+                rebate_rate = EXCLUDED.rebate_rate,
+                fee_review_required = EXCLUDED.fee_review_required,
+                updated_at = NOW()
+            """,
+            schedule.execution_broker.value,
+            schedule.exchange.value,
+            schedule.market_type.value,
+            schedule.maker_base_fee,
+            schedule.taker_base_fee,
+            schedule.discount_rate,
+            schedule.rebate_rate,
+            schedule.fee_review_required,
         )
 
 

@@ -17,12 +17,22 @@ DEFAULT_TRADING_SETTINGS = TradingSettings(
     futures_maker_base_fee=Decimal("0.0002"),
     futures_taker_base_fee=Decimal("0.0005"),
     fee_discount_rate=Decimal("0.45"),
-    default_execution_mode=ExecutionMode.MAKER,
+    default_execution_mode=ExecutionMode.TAKER,
     exit_negative_events_threshold=3,
     exit_min_positive_persistence=Decimal("0.50"),
     exit_short_window_events=3,
     watch_short_mean_threshold=Decimal("0.00005"),
     funding_trend_tolerance_rate=Decimal("0.00005"),
+    candidate_history_days=14,
+    candidate_min_mean_funding_rate=Decimal("0"),
+    candidate_min_median_funding_rate=Decimal("0"),
+    candidate_min_positive_ratio=Decimal("0.70"),
+    candidate_min_stability_score=Decimal("60"),
+    candidate_min_funding_events=30,
+    candidate_allow_current_negative=True,
+    candidate_max_current_negative_rate=Decimal("-0.0001"),
+    candidate_require_good_data_quality=True,
+    candidate_bootstrap_history_days=30,
 )
 
 
@@ -40,12 +50,22 @@ class SettingsService:
         futures_maker_base_fee_percent: str,
         futures_taker_base_fee_percent: str,
         fee_discount_percent: str,
-        default_execution_mode: str = ExecutionMode.MAKER.value,
+        default_execution_mode: str = ExecutionMode.TAKER.value,
         exit_negative_events_threshold: str = "3",
         exit_min_positive_persistence_percent: str = "50",
         exit_short_window_events: str = "3",
         watch_short_mean_threshold_percent: str = "0.005",
         funding_trend_tolerance_percent: str = "0.005",
+        candidate_history_days: str = "14",
+        candidate_min_mean_funding_rate_percent: str = "0",
+        candidate_min_median_funding_rate_percent: str = "0",
+        candidate_min_positive_ratio_percent: str = "70",
+        candidate_min_stability_score: str = "60",
+        candidate_min_funding_events: str = "30",
+        candidate_allow_current_negative: bool = True,
+        candidate_max_current_negative_rate_percent: str = "-0.01",
+        candidate_require_good_data_quality: bool = True,
+        candidate_bootstrap_history_days: str = "30",
     ) -> TradingSettings:
         mode = self._execution_mode(default_execution_mode)
         settings = TradingSettings(
@@ -95,6 +115,39 @@ class SettingsService:
                 funding_trend_tolerance_percent,
                 "Funding trend tolerance",
             ),
+            candidate_history_days=self._candidate_history_days(candidate_history_days),
+            candidate_min_mean_funding_rate=self.percent_to_fraction(
+                candidate_min_mean_funding_rate_percent,
+                "Candidate minimum mean funding",
+            ),
+            candidate_min_median_funding_rate=self.percent_to_fraction(
+                candidate_min_median_funding_rate_percent,
+                "Candidate minimum median funding",
+            ),
+            candidate_min_positive_ratio=self.percent_to_fraction(
+                candidate_min_positive_ratio_percent,
+                "Candidate minimum positive ratio",
+            ),
+            candidate_min_stability_score=self._bounded_decimal(
+                candidate_min_stability_score,
+                "Candidate minimum stability score",
+                minimum=Decimal("0"),
+                maximum=Decimal("100"),
+            ),
+            candidate_min_funding_events=self._positive_int(
+                candidate_min_funding_events,
+                "Candidate minimum funding events",
+            ),
+            candidate_allow_current_negative=candidate_allow_current_negative,
+            candidate_max_current_negative_rate=self.signed_percent_to_fraction(
+                candidate_max_current_negative_rate_percent,
+                "Candidate max current negative funding",
+            ),
+            candidate_require_good_data_quality=candidate_require_good_data_quality,
+            candidate_bootstrap_history_days=self._positive_int(
+                candidate_bootstrap_history_days,
+                "Candidate bootstrap history days",
+            ),
         )
         self.validate(settings)
         return settings
@@ -140,12 +193,42 @@ class SettingsService:
             raise SettingsValidationError("Watch short mean threshold cannot be negative.")
         if settings.funding_trend_tolerance_rate < 0:
             raise SettingsValidationError("Funding trend tolerance cannot be negative.")
+        if settings.candidate_history_days not in {7, 14, 30}:
+            raise SettingsValidationError("Candidate history days must be one of: 7, 14, 30.")
+        if settings.candidate_bootstrap_history_days < settings.candidate_history_days:
+            raise SettingsValidationError(
+                "Candidate bootstrap history days cannot be lower than analysis history days."
+            )
+        if settings.candidate_min_mean_funding_rate < 0:
+            raise SettingsValidationError("Candidate minimum mean funding cannot be negative.")
+        if settings.candidate_min_median_funding_rate < 0:
+            raise SettingsValidationError("Candidate minimum median funding cannot be negative.")
+        if settings.candidate_min_positive_ratio < 0 or settings.candidate_min_positive_ratio > 1:
+            raise SettingsValidationError(
+                "Candidate minimum positive ratio must be between 0% and 100%."
+            )
+        if (
+            settings.candidate_min_stability_score < 0
+            or settings.candidate_min_stability_score > 100
+        ):
+            raise SettingsValidationError(
+                "Candidate minimum stability score must be between 0 and 100."
+            )
+        if settings.candidate_min_funding_events < 1:
+            raise SettingsValidationError("Candidate minimum funding events must be positive.")
+        if settings.candidate_max_current_negative_rate > 0:
+            raise SettingsValidationError(
+                "Candidate max current negative funding must be zero or negative."
+            )
 
     def percent_to_fraction(self, value: str, label: str = "Fee") -> Decimal:
         percent = self._decimal(value, label)
         if percent < 0:
             raise SettingsValidationError(f"{label} cannot be negative.")
         return percent / Decimal("100")
+
+    def signed_percent_to_fraction(self, value: str, label: str = "Rate") -> Decimal:
+        return self._decimal(value, label) / Decimal("100")
 
     def fraction_to_percent(self, value: Decimal) -> Decimal:
         return value * Decimal("100")
@@ -160,6 +243,19 @@ class SettingsService:
         decimal_value = self._decimal(value, label)
         if decimal_value <= 0:
             raise SettingsValidationError(f"{label} must be positive.")
+        return decimal_value
+
+    def _bounded_decimal(
+        self,
+        value: str,
+        label: str,
+        *,
+        minimum: Decimal,
+        maximum: Decimal,
+    ) -> Decimal:
+        decimal_value = self._decimal(value, label)
+        if decimal_value < minimum or decimal_value > maximum:
+            raise SettingsValidationError(f"{label} must be between {minimum} and {maximum}.")
         return decimal_value
 
     def _decimal(self, value: str, label: str) -> Decimal:
@@ -184,6 +280,12 @@ class SettingsService:
             raise SettingsValidationError(f"{label} must be a whole number.") from exc
         if parsed < 1:
             raise SettingsValidationError(f"{label} must be positive.")
+        return parsed
+
+    def _candidate_history_days(self, value: str) -> int:
+        parsed = self._positive_int(value, "Candidate history days")
+        if parsed not in {7, 14, 30}:
+            raise SettingsValidationError("Candidate history days must be one of: 7, 14, 30.")
         return parsed
 
     def _execution_mode(self, value: str) -> ExecutionMode:

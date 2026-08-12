@@ -86,6 +86,68 @@
       <div><span>Effective futures maker %</span><strong data-derived="effective_futures_maker_fee">{{ settings.effective_futures_maker_fee|percent }}%</strong></div>
       <div><span>Effective futures taker %</span><strong data-derived="effective_futures_taker_fee">{{ settings.effective_futures_taker_fee|percent }}%</strong></div>
     </div>
+
+    <div class="form-grid">
+      <label>
+        <span>Bybit Spot maker fee %</span>
+        <input name="bybit_spot_maker_fee" type="number" step="0.000001"
+               value="{{ bybit_spot_fee.maker_base_fee|percent if bybit_spot_fee else '0' }}">
+      </label>
+      <label>
+        <span>Bybit Spot taker fee %</span>
+        <input name="bybit_spot_taker_fee" type="number" step="0.000001"
+               value="{{ bybit_spot_fee.taker_base_fee|percent if bybit_spot_fee else '0' }}">
+      </label>
+      <label>
+        <span>Bybit Spot discount %</span>
+        <input name="bybit_spot_discount" type="number" step="0.000001"
+               value="{{ bybit_spot_fee.discount_rate|percent if bybit_spot_fee else '0' }}">
+      </label>
+      <label>
+        <span>Bybit Spot rebate %</span>
+        <input name="bybit_spot_rebate" type="number" step="0.000001"
+               value="{{ bybit_spot_fee.rebate_rate|percent if bybit_spot_fee and bybit_spot_fee.rebate_rate is not none else '' }}">
+      </label>
+      <label class="checkbox-row">
+        <input name="bybit_spot_fee_reviewed" type="checkbox" value="1"
+               {% if bybit_spot_fee and not bybit_spot_fee.fee_review_required %}checked{% endif %}>
+        <span>Bybit Spot комиссии проверены</span>
+      </label>
+      {% if not bybit_spot_fee or bybit_spot_fee.fee_review_required %}
+        <div class="alert error">Bybit Spot: статус комиссии требует проверки.</div>
+      {% endif %}
+    </div>
+
+    <div class="form-grid">
+      <label>
+        <span>Bybit Futures maker fee %</span>
+        <input name="bybit_futures_maker_fee" type="number" step="0.000001"
+               value="{{ bybit_futures_fee.maker_base_fee|percent if bybit_futures_fee else '0' }}">
+      </label>
+      <label>
+        <span>Bybit Futures taker fee %</span>
+        <input name="bybit_futures_taker_fee" type="number" step="0.000001"
+               value="{{ bybit_futures_fee.taker_base_fee|percent if bybit_futures_fee else '0' }}">
+      </label>
+      <label>
+        <span>Bybit Futures discount %</span>
+        <input name="bybit_futures_discount" type="number" step="0.000001"
+               value="{{ bybit_futures_fee.discount_rate|percent if bybit_futures_fee else '0' }}">
+      </label>
+      <label>
+        <span>Bybit Futures rebate %</span>
+        <input name="bybit_futures_rebate" type="number" step="0.000001"
+               value="{{ bybit_futures_fee.rebate_rate|percent if bybit_futures_fee and bybit_futures_fee.rebate_rate is not none else '' }}">
+      </label>
+      <label class="checkbox-row">
+        <input name="bybit_futures_fee_reviewed" type="checkbox" value="1"
+               {% if bybit_futures_fee and not bybit_futures_fee.fee_review_required %}checked{% endif %}>
+        <span>Bybit Futures комиссии проверены</span>
+      </label>
+      {% if not bybit_futures_fee or bybit_futures_fee.fee_review_required %}
+        <div class="alert error">Bybit Futures: статус комиссии требует проверки.</div>
+      {% endif %}
+    </div>
   </section>
 
   <section class="settings-section">
@@ -115,6 +177,67 @@
         <span>Допуск изменения тренда %</span>
         <input name="funding_trend_tolerance" type="number" min="0" step="0.000001"
                value="{{ settings.funding_trend_tolerance_rate|percent }}" required>
+      </label>
+    </div>
+  </section>
+
+  <section class="settings-section">
+    <h2>Отбор кандидатов</h2>
+    <div class="form-grid">
+      <label>
+        <span>Период анализа, дней</span>
+        <select name="candidate_history_days">
+          {% for item in [7, 14, 30] %}
+            <option value="{{ item }}" {% if settings.candidate_history_days == item %}selected{% endif %}>{{ item }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        <span>Минимальный средний фандинг, %</span>
+        <input name="candidate_min_mean_funding_rate" type="number" min="0" step="0.000001"
+               value="{{ settings.candidate_min_mean_funding_rate|percent }}" required>
+      </label>
+      <label>
+        <span>Минимальная медиана фандинга, %</span>
+        <input name="candidate_min_median_funding_rate" type="number" min="0" step="0.000001"
+               value="{{ settings.candidate_min_median_funding_rate|percent }}" required>
+      </label>
+      <label>
+        <span>Минимальная доля положительных выплат, %</span>
+        <input name="candidate_min_positive_ratio" type="number" min="0" max="100" step="0.000001"
+               value="{{ settings.candidate_min_positive_ratio|percent }}" required>
+      </label>
+      <label>
+        <span>Минимальная стабильность</span>
+        <input name="candidate_min_stability_score" type="number" min="0" max="100" step="0.0001"
+               value="{{ settings.candidate_min_stability_score|decimal }}" required>
+      </label>
+      <label>
+        <span>Минимальное число выплат</span>
+        <input name="candidate_min_funding_events" type="number" min="1" step="1"
+               value="{{ settings.candidate_min_funding_events }}" required>
+      </label>
+      <label>
+        <span>Макс. отрицательный текущий фандинг, %</span>
+        <input name="candidate_max_current_negative_rate" type="number" max="0" step="0.000001"
+               value="{{ settings.candidate_max_current_negative_rate|percent }}" required>
+      </label>
+      <label>
+        <span>Период первичной загрузки истории, дней</span>
+        <input name="candidate_bootstrap_history_days" type="number" min="1" step="1"
+               value="{{ settings.candidate_bootstrap_history_days }}" required>
+      </label>
+      <label class="checkbox-row">
+        <input type="hidden" name="candidate_allow_current_negative" value="0">
+        <input name="candidate_allow_current_negative" type="checkbox" value="1"
+               {% if settings.candidate_allow_current_negative %}checked{% endif %}>
+        <span>Разрешать небольшой отрицательный текущий фандинг</span>
+      </label>
+      <label class="checkbox-row">
+        <input type="hidden" name="candidate_require_good_data_quality" value="0">
+        <input name="candidate_require_good_data_quality" type="checkbox" value="1"
+               {% if settings.candidate_require_good_data_quality %}checked{% endif %}>
+        <span>Требовать хорошее качество данных</span>
       </label>
     </div>
   </section>

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from funding_terminal.db.database import Database
@@ -183,6 +183,9 @@ class RouteMarketSnapshotRepository:
     async def list_snapshots(
         self,
         route_ids: Sequence[int],
+        *,
+        stale_seconds: int = 10,
+        now: datetime | None = None,
     ) -> Mapping[int, RouteMarketSnapshotRecord]:
         if not route_ids:
             return {}
@@ -205,10 +208,23 @@ class RouteMarketSnapshotRepository:
             """,
             list(route_ids),
         )
-        return {_int(row["route_id"]): _snapshot_from_row(row) for row in rows}
+        return {
+            _int(row["route_id"]): _snapshot_from_row(
+                row,
+                stale_seconds=stale_seconds,
+                now=now,
+            )
+            for row in rows
+        }
 
-    async def get_snapshot(self, route_id: int) -> RouteMarketSnapshotRecord | None:
-        rows = await self.list_snapshots((route_id,))
+    async def get_snapshot(
+        self,
+        route_id: int,
+        *,
+        stale_seconds: int = 10,
+        now: datetime | None = None,
+    ) -> RouteMarketSnapshotRecord | None:
+        rows = await self.list_snapshots((route_id,), stale_seconds=stale_seconds, now=now)
         return rows.get(route_id)
 
     async def list_route_market_rows(
@@ -217,6 +233,8 @@ class RouteMarketSnapshotRepository:
         base_asset: str | None = None,
         limit: int = 20,
         sort: str = "basis",
+        stale_seconds: int = 10,
+        now: datetime | None = None,
     ) -> tuple[RouteMarketRow, ...]:
         order_by = "rms.entry_basis_rate DESC NULLS LAST"
         if sort == "age":
@@ -272,33 +290,54 @@ class RouteMarketSnapshotRepository:
             """,
             *params,
         )
-        return tuple(_route_market_row_from_row(row) for row in rows)
+        return tuple(
+            _route_market_row_from_row(row, stale_seconds=stale_seconds, now=now)
+            for row in rows
+        )
 
-    async def status_summary(self) -> tuple[int, int, int, int, datetime | None]:
-        row = await self._db.fetchrow(
+    async def status_summary(
+        self,
+        *,
+        stale_seconds: int = 10,
+        now: datetime | None = None,
+    ) -> tuple[int, int, int, int, datetime | None]:
+        rows = await self._db.fetch(
             """
-            SELECT COUNT(*)::int AS route_snapshots,
-                   COUNT(*) FILTER (WHERE data_quality = 'FRESH')::int AS fresh_routes,
-                   COUNT(*) FILTER (WHERE data_quality = 'STALE')::int AS stale_routes,
-                   COUNT(*) FILTER (WHERE data_quality = 'INVALID')::int AS invalid_routes,
-                   MAX(captured_at) AS newest_snapshot_at
+            SELECT route_id,
+                   spot_bid,
+                   spot_ask,
+                   futures_bid,
+                   futures_ask,
+                   spot_spread_rate,
+                   futures_spread_rate,
+                   entry_basis_rate,
+                   captured_at,
+                   data_quality,
+                   spot_quote_age_seconds,
+                   futures_quote_age_seconds
             FROM route_market_snapshots
             """
         )
-        if row is None:
+        if not rows:
             return 0, 0, 0, 0, None
+        snapshots = tuple(
+            _snapshot_from_row(row, stale_seconds=stale_seconds, now=now) for row in rows
+        )
         return (
-            _int(row["route_snapshots"] or 0),
-            _int(row["fresh_routes"] or 0),
-            _int(row["stale_routes"] or 0),
-            _int(row["invalid_routes"] or 0),
-            _datetime_or_none(row["newest_snapshot_at"]),
+            len(snapshots),
+            sum(1 for item in snapshots if item.data_quality == MarketDataStatus.FRESH),
+            sum(1 for item in snapshots if item.data_quality == MarketDataStatus.STALE),
+            sum(1 for item in snapshots if item.data_quality == MarketDataStatus.INVALID),
+            max((item.captured_at for item in snapshots), default=None),
         )
 
 
 async def market_status_summary(
     quotes: MarketQuoteRepository,
     snapshots: RouteMarketSnapshotRepository,
+    *,
+    stale_seconds: int = 10,
+    now: datetime | None = None,
 ) -> MarketStatusSummary:
     quote_count, newest_quote_at = await quotes.status_summary()
     (
@@ -307,7 +346,7 @@ async def market_status_summary(
         stale_routes,
         invalid_routes,
         newest_snapshot_at,
-    ) = await snapshots.status_summary()
+    ) = await snapshots.status_summary(stale_seconds=stale_seconds, now=now)
     return MarketStatusSummary(
         quotes=quote_count,
         route_snapshots=route_snapshots,
@@ -353,7 +392,24 @@ def _quote_from_row(row: Mapping[str, object]) -> BestBidAsk:
     )
 
 
-def _snapshot_from_row(row: Mapping[str, object]) -> RouteMarketSnapshotRecord:
+def _snapshot_from_row(
+    row: Mapping[str, object],
+    *,
+    stale_seconds: int = 10,
+    now: datetime | None = None,
+) -> RouteMarketSnapshotRecord:
+    captured_at = _datetime(row["captured_at"])
+    stored_status = MarketDataStatus(str(row["data_quality"]))
+    spot_age = _decimal_or_none(row["spot_quote_age_seconds"])
+    futures_age = _decimal_or_none(row["futures_quote_age_seconds"])
+    current_status, current_spot_age, current_futures_age = _current_freshness(
+        stored_status,
+        captured_at=captured_at,
+        spot_age_seconds=spot_age,
+        futures_age_seconds=futures_age,
+        stale_seconds=stale_seconds,
+        now=now,
+    )
     return RouteMarketSnapshotRecord(
         route_id=_int(row["route_id"]),
         spot_bid=_decimal_or_none(row["spot_bid"]),
@@ -363,14 +419,19 @@ def _snapshot_from_row(row: Mapping[str, object]) -> RouteMarketSnapshotRecord:
         spot_spread_rate=_decimal_or_none(row["spot_spread_rate"]),
         futures_spread_rate=_decimal_or_none(row["futures_spread_rate"]),
         entry_basis_rate=_decimal_or_none(row["entry_basis_rate"]),
-        captured_at=_datetime(row["captured_at"]),
-        data_quality=MarketDataStatus(str(row["data_quality"])),
-        spot_quote_age_seconds=_decimal_or_none(row["spot_quote_age_seconds"]),
-        futures_quote_age_seconds=_decimal_or_none(row["futures_quote_age_seconds"]),
+        captured_at=captured_at,
+        data_quality=current_status,
+        spot_quote_age_seconds=current_spot_age,
+        futures_quote_age_seconds=current_futures_age,
     )
 
 
-def _route_market_row_from_row(row: Mapping[str, object]) -> RouteMarketRow:
+def _route_market_row_from_row(
+    row: Mapping[str, object],
+    *,
+    stale_seconds: int = 10,
+    now: datetime | None = None,
+) -> RouteMarketRow:
     route = StrategyRoute(
         id=_int(row["id"]),
         symbol_id=_int(row["symbol_id"]),
@@ -386,8 +447,46 @@ def _route_market_row_from_row(row: Mapping[str, object]) -> RouteMarketRow:
         route_status=RouteStatus(str(row["route_status"])),
         route_eligible=bool(row["route_eligible"]),
     )
-    market = _snapshot_from_row(row) if row["route_id"] is not None else None
+    market = (
+        _snapshot_from_row(row, stale_seconds=stale_seconds, now=now)
+        if row["route_id"] is not None
+        else None
+    )
     return RouteMarketRow(route=route, market=market)
+
+
+def _current_freshness(
+    stored_status: MarketDataStatus,
+    *,
+    captured_at: datetime,
+    spot_age_seconds: Decimal | None,
+    futures_age_seconds: Decimal | None,
+    stale_seconds: int,
+    now: datetime | None,
+) -> tuple[MarketDataStatus, Decimal | None, Decimal | None]:
+    if stored_status == MarketDataStatus.INVALID:
+        return MarketDataStatus.INVALID, spot_age_seconds, futures_age_seconds
+    evaluated_at = now or datetime.now(UTC)
+    wall_age = Decimal(str(max((evaluated_at - captured_at).total_seconds(), 0.0)))
+    current_spot_age = _current_age(captured_at, spot_age_seconds, evaluated_at)
+    current_futures_age = _current_age(captured_at, futures_age_seconds, evaluated_at)
+    ages = tuple(
+        age for age in (current_spot_age, current_futures_age, wall_age) if age is not None
+    )
+    if any(age > Decimal(stale_seconds) for age in ages):
+        return MarketDataStatus.STALE, current_spot_age, current_futures_age
+    return MarketDataStatus.FRESH, current_spot_age, current_futures_age
+
+
+def _current_age(
+    captured_at: datetime,
+    stored_age_seconds: Decimal | None,
+    now: datetime,
+) -> Decimal | None:
+    if stored_age_seconds is None:
+        return None
+    wall_age = Decimal(str(max((now - captured_at).total_seconds(), 0.0)))
+    return stored_age_seconds + wall_age
 
 
 def _decimal(value: object) -> Decimal:

@@ -87,10 +87,32 @@ async def test_route_generation_requires_spot_and_perpetual() -> None:
         perpetuals=(),
     )
 
-    result = await RouteGenerationService(repo, FakeRouteRepo()).generate_routes()  # type: ignore[arg-type]
+    result = await RouteGenerationService(
+        repo,  # type: ignore[arg-type]
+        FakeRouteRepo(),
+    ).generate_routes()
 
     assert result.total_routes == 0
     assert result.routes == ()
+
+
+@pytest.mark.asyncio
+async def test_route_generation_allows_spot_on_one_exchange_and_perp_on_another() -> None:
+    repo = FakeInstrumentRepo(
+        assets=(CanonicalAssetRecord(1, "ABC", "USDT"),),
+        spots=(_instrument(10, Exchange.BINANCE, MarketType.SPOT, base_asset="ABC"),),
+        perpetuals=(_instrument(21, Exchange.BYBIT, MarketType.PERPETUAL, base_asset="ABC"),),
+    )
+
+    result = await RouteGenerationService(
+        repo,  # type: ignore[arg-type]
+        FakeRouteRepo(),
+    ).generate_routes()
+
+    assert result.total_routes == 1
+    assert result.routes[0].spot_exchange == Exchange.BINANCE
+    assert result.routes[0].futures_exchange == Exchange.BYBIT
+    assert result.routes[0].funding_exchange == Exchange.BYBIT
 
 
 def test_fee_schedule_effective_fees_are_derived() -> None:

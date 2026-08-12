@@ -110,6 +110,16 @@ class TradingSettings:
     exit_short_window_events: int
     watch_short_mean_threshold: Decimal
     funding_trend_tolerance_rate: Decimal
+    candidate_history_days: int
+    candidate_min_mean_funding_rate: Decimal
+    candidate_min_median_funding_rate: Decimal
+    candidate_min_positive_ratio: Decimal
+    candidate_min_stability_score: Decimal
+    candidate_min_funding_events: int
+    candidate_allow_current_negative: bool
+    candidate_max_current_negative_rate: Decimal
+    candidate_require_good_data_quality: bool
+    candidate_bootstrap_history_days: int
 
     @property
     def free_reserve(self) -> Decimal:

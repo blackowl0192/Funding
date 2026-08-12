@@ -231,6 +231,21 @@ class StrategyEconomicsService:
                 self._settings.marginal_net_return_rate,
                 f"Fee schedule unavailable for {', '.join(missing)}.",
             )
+        review_required = [
+            _fee_schedule_key(item.execution_broker, item.exchange, item.market_type)
+            for item in (spot_fee, futures_fee)
+            if item.fee_review_required
+        ]
+        if review_required:
+            return _unavailable_input(
+                route,
+                spot_entry_price,
+                futures_entry_price,
+                entry_basis,
+                adverse_basis_change_rate,
+                self._settings.marginal_net_return_rate,
+                f"FEE_SCHEDULE_REVIEW_REQUIRED for {', '.join(review_required)}.",
+            )
         spot_entry_fee = _spot_entry_fee_usdt(
             sizing_result.spot_fee,
             spot_entry_price,

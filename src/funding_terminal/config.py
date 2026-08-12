@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     bybit_base_url: str = "https://api.bybit.com"
     bybit_http_timeout_seconds: float = Field(default=10.0, gt=0)
     market_data_stale_seconds: int = Field(default=10, gt=0)
+    promised_funding_capture_minutes_before: int = Field(default=5, gt=0)
+    funding_observer_poll_seconds: int = Field(default=60, gt=0)
     max_hedge_mismatch_rate: Decimal = Field(default=Decimal("0.001"), ge=0)
     spot_fee_deduction_asset: FeeDeductionAsset = FeeDeductionAsset.BASE
     adverse_basis_change_rate: Decimal = Field(default=Decimal("0.005"), ge=0)

@@ -126,4 +126,49 @@
       </tbody>
     </table>
   </div>
+
+  <section class="panel">
+    <div class="section-header">
+      <h2>История обещанного и фактического фандинга</h2>
+      <span class="muted">Одна строка на futures instrument и funding settlement</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Монета</th>
+            <th>Биржа фьючерсов</th>
+            <th>Время расчёта</th>
+            <th>Обещанный фандинг</th>
+            <th>Фактический фандинг</th>
+            <th>Разница</th>
+            <th>Статус</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in observations %}
+            <tr>
+              <td class="mono">{{ item.base_asset or "-" }}</td>
+              <td>{{ item.exchange.value if item.exchange else "-" }}</td>
+              <td class="small-value">{{ item.funding_time|utc }}</td>
+              <td class="mono">
+                {% if item.promised_funding_rate is none and item.promised_status.value == "MISSED" %}
+                  Не зафиксирован
+                {% else %}
+                  {{ item.promised_funding_rate|rate }}
+                {% endif %}
+              </td>
+              <td class="mono">{{ item.realized_funding_rate|rate }}</td>
+              <td class="mono">{{ item.funding_difference|rate }}</td>
+              <td>{{ item.promised_status|status_ru }} / {{ item.realized_status|status_ru }}</td>
+            </tr>
+          {% else %}
+            <tr>
+              <td colspan="7" class="empty-state">Наблюдения promised/realized funding еще не собраны.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
 </section>

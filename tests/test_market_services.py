@@ -127,11 +127,18 @@ class FakeRegistry:
 
 
 class FakeDb:
-    def __init__(self) -> None:
+    def __init__(self, rows=()) -> None:  # noqa: ANN001
         self.executed = ()
+        self.rows = tuple(rows)
 
     async def executemany(self, query: str, args):  # noqa: ANN001
         self.executed = tuple(args)
+
+    async def fetch(self, query: str, *args):  # noqa: ANN001
+        if "WHERE route_id = ANY" in query and args:
+            route_ids = set(args[0])
+            return [row for row in self.rows if row["route_id"] in route_ids]
+        return list(self.rows)
 
 
 @pytest.mark.asyncio
@@ -239,6 +246,38 @@ async def test_route_market_snapshot_repository_upserts_latest_snapshots() -> No
     assert db.executed[0][0] == 1
     assert db.executed[0][7] == Decimal("0.7015") / Decimal("0.7001") - 1
     assert db.executed[0][9] == "FRESH"
+
+
+@pytest.mark.asyncio
+async def test_stored_fresh_route_snapshot_recomputes_stale_by_wall_clock() -> None:
+    repo = RouteMarketSnapshotRepository(
+        FakeDb(
+            (
+                {
+                    "route_id": 1,
+                    "spot_bid": Decimal("0.7000"),
+                    "spot_ask": Decimal("0.7001"),
+                    "futures_bid": Decimal("0.7015"),
+                    "futures_ask": Decimal("0.7016"),
+                    "spot_spread_rate": Decimal("0.0001"),
+                    "futures_spread_rate": Decimal("0.0001"),
+                    "entry_basis_rate": Decimal("0.002"),
+                    "captured_at": NOW - timedelta(days=1),
+                    "data_quality": "FRESH",
+                    "spot_quote_age_seconds": Decimal("1"),
+                    "futures_quote_age_seconds": Decimal("1"),
+                },
+            )
+        )  # type: ignore[arg-type]
+    )
+
+    snapshots = await repo.list_snapshots((1,), stale_seconds=10, now=NOW)
+    summary = await repo.status_summary(stale_seconds=10, now=NOW)
+
+    assert snapshots[1].data_quality == MarketDataStatus.STALE
+    assert snapshots[1].spot_quote_age_seconds is not None
+    assert snapshots[1].spot_quote_age_seconds > Decimal("10")
+    assert summary[1:4] == (0, 1, 0)
 
 
 def _instrument(

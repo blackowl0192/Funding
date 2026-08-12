@@ -29,6 +29,15 @@ Stage 4.5 adds funding persistence and position exit review logic: multi-window 
 negative streak duration, deterministic hold status, incremental hold economics, on-demand exit
 preview, and Russian route/settings UI.
 
+Stage 4.6 adds pre-ranking reliability fixes and promised-vs-realized funding observations:
+read-time market freshness, review-required fee safety, availability vs planning feasibility,
+settings-sourced execution mode, and one compact observation row per futures settlement.
+
+Stage 5.1 adds automatic universe discovery and funding candidate ranking: Binance/Bybit metadata
+sync, canonical USDT asset discovery, route availability reuse, incremental realized funding sync,
+per-futures-venue eligibility, explainable Funding Candidate Score, reliability labels, and a
+Russian `Monety` workflow where rejected assets are hidden by default.
+
 ## Stage 2.5 Architecture
 
 Primary boundaries:
@@ -93,10 +102,10 @@ Primary additions:
 
 ## Next Stages
 
-Stage 4 and Stage 4.5 are complete as planning and hold-review engines. They intentionally remain
-preview engines, not execution engines or optimizers.
+Stage 4, Stage 4.5, and Stage 4.6 are complete as planning, hold-review, and reliability
+foundation engines. They intentionally remain preview engines, not execution engines or optimizers.
 
-Stage 5 should add route ranking and portfolio-level selection using real executable assumptions.
+Stage 5.2 should add route ranking and portfolio-level selection using real executable assumptions.
 
 Execution stages should remain separate:
 

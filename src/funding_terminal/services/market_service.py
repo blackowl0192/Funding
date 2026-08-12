@@ -249,8 +249,10 @@ class OrderBookService:
 async def load_market_status(
     quotes: MarketQuoteRepository,
     snapshots: RouteMarketSnapshotRepository,
+    *,
+    stale_seconds: int = 10,
 ) -> MarketStatusSummary:
-    return await market_status_summary(quotes, snapshots)
+    return await market_status_summary(quotes, snapshots, stale_seconds=stale_seconds)
 
 
 async def default_spot_budget(

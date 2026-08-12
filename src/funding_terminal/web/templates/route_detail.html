@@ -38,6 +38,10 @@
     <span>Статус market data</span>
     <strong>{{ market.data_quality|status_ru if market else "Невалидно" }}</strong>
   </div>
+  <div>
+    <span>Плановая готовность</span>
+    <strong>{{ planning_status|status_ru if planning_status else "Маршрут доступен" }}</strong>
+  </div>
 </section>
 
 {% if funding_assessment_error %}

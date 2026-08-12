@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 
+from funding_terminal.domain.enums import ExecutionMode
 from funding_terminal.domain.errors import SettingsValidationError
 from funding_terminal.services.settings_service import DEFAULT_TRADING_SETTINGS, SettingsService
 
@@ -20,6 +21,17 @@ def test_default_settings_use_new_capital_and_fee_model() -> None:
     assert settings.exit_short_window_events == 3
     assert settings.watch_short_mean_threshold == Decimal("0.00005")
     assert settings.funding_trend_tolerance_rate == Decimal("0.00005")
+    assert settings.default_execution_mode == ExecutionMode.TAKER
+    assert settings.candidate_history_days == 14
+    assert settings.candidate_min_mean_funding_rate == Decimal("0")
+    assert settings.candidate_min_median_funding_rate == Decimal("0")
+    assert settings.candidate_min_positive_ratio == Decimal("0.70")
+    assert settings.candidate_min_stability_score == Decimal("60")
+    assert settings.candidate_min_funding_events == 30
+    assert settings.candidate_allow_current_negative is True
+    assert settings.candidate_max_current_negative_rate == Decimal("-0.0001")
+    assert settings.candidate_require_good_data_quality is True
+    assert settings.candidate_bootstrap_history_days == 30
 
 
 @pytest.mark.parametrize(
@@ -81,6 +93,10 @@ def test_effective_fees_from_base_and_discount() -> None:
     assert settings.effective_futures_taker_fee == Decimal("0.000275")
 
 
+def test_build_settings_defaults_execution_mode_to_taker() -> None:
+    assert _build().default_execution_mode == ExecutionMode.TAKER
+
+
 def test_zero_discount_keeps_effective_equal_to_base() -> None:
     settings = _build(discount="0")
     assert settings.effective_spot_maker_fee == settings.spot_maker_base_fee
@@ -136,6 +152,39 @@ def test_invalid_exit_settings(field: str, value: str) -> None:
         _build(**kwargs)
 
 
+def test_candidate_percent_inputs_are_unambiguous() -> None:
+    settings = _build(
+        candidate_min_mean_funding_rate="0.03",
+        candidate_min_median_funding_rate="0.02",
+        candidate_min_positive_ratio="70",
+        candidate_max_current_negative_rate="-0.01",
+    )
+
+    assert settings.candidate_min_mean_funding_rate == Decimal("0.0003")
+    assert settings.candidate_min_median_funding_rate == Decimal("0.0002")
+    assert settings.candidate_min_positive_ratio == Decimal("0.70")
+    assert settings.candidate_max_current_negative_rate == Decimal("-0.0001")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("candidate_history_days", "10"),
+        ("candidate_min_mean_funding_rate", "-0.001"),
+        ("candidate_min_median_funding_rate", "-0.001"),
+        ("candidate_min_positive_ratio", "101"),
+        ("candidate_min_stability_score", "101"),
+        ("candidate_min_funding_events", "0"),
+        ("candidate_max_current_negative_rate", "0.01"),
+        ("candidate_bootstrap_history_days", "7"),
+    ],
+)
+def test_invalid_candidate_settings(field: str, value: str) -> None:
+    kwargs = {field: value}
+    with pytest.raises(SettingsValidationError):
+        _build(**kwargs)
+
+
 def _build(
     *,
     total: str = "4000",
@@ -153,6 +202,16 @@ def _build(
     exit_short_window_events: str = "3",
     watch_short_mean_threshold: str = "0.005",
     funding_trend_tolerance: str = "0.005",
+    candidate_history_days: str = "14",
+    candidate_min_mean_funding_rate: str = "0",
+    candidate_min_median_funding_rate: str = "0",
+    candidate_min_positive_ratio: str = "70",
+    candidate_min_stability_score: str = "60",
+    candidate_min_funding_events: str = "30",
+    candidate_allow_current_negative: bool = True,
+    candidate_max_current_negative_rate: str = "-0.01",
+    candidate_require_good_data_quality: bool = True,
+    candidate_bootstrap_history_days: str = "30",
 ):
     return SettingsService().build_settings(
         total_capital=total,
@@ -170,4 +229,14 @@ def _build(
         exit_short_window_events=exit_short_window_events,
         watch_short_mean_threshold_percent=watch_short_mean_threshold,
         funding_trend_tolerance_percent=funding_trend_tolerance,
+        candidate_history_days=candidate_history_days,
+        candidate_min_mean_funding_rate_percent=candidate_min_mean_funding_rate,
+        candidate_min_median_funding_rate_percent=candidate_min_median_funding_rate,
+        candidate_min_positive_ratio_percent=candidate_min_positive_ratio,
+        candidate_min_stability_score=candidate_min_stability_score,
+        candidate_min_funding_events=candidate_min_funding_events,
+        candidate_allow_current_negative=candidate_allow_current_negative,
+        candidate_max_current_negative_rate_percent=candidate_max_current_negative_rate,
+        candidate_require_good_data_quality=candidate_require_good_data_quality,
+        candidate_bootstrap_history_days=candidate_bootstrap_history_days,
     )

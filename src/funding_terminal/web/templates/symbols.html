@@ -5,48 +5,66 @@
 {% block content %}
 <header class="page-header">
   <div>
-    <p class="eyebrow">Сохраненные Binance metadata</p>
+    <p class="eyebrow">Автоматический отбор кандидатов по фандингу</p>
     <h1>Монеты</h1>
   </div>
-  <form method="post" action="/symbols/refresh-all"
-        hx-post="/symbols/refresh-all" hx-target="#symbols-table" hx-swap="outerHTML">
-    <button class="button" type="submit">Обновить Binance metadata</button>
-  </form>
+  <div class="header-actions">
+    <form method="post" action="/symbols/refresh-candidates"
+          hx-post="/symbols/refresh-candidates" hx-target="#symbols-table" hx-swap="outerHTML">
+      <button class="button" type="submit">Обновить кандидатов</button>
+    </form>
+    <a class="button secondary" href="/import">Ручной импорт</a>
+  </div>
 </header>
+
+<section class="metric-grid compact">
+  <article class="metric">
+    <span>Обнаружено активов</span>
+    <strong>{{ candidate_summary.discovered_assets }}</strong>
+  </article>
+  <article class="metric">
+    <span>С маршрутами</span>
+    <strong>{{ candidate_summary.assets_with_routes }}</strong>
+  </article>
+  <article class="metric">
+    <span>Фандинг подходит</span>
+    <strong>{{ candidate_summary.funding_eligible }}</strong>
+  </article>
+  <article class="metric">
+    <span>Готово к анализу</span>
+    <strong>{{ candidate_summary.ready_for_analysis }}</strong>
+  </article>
+  <article class="metric">
+    <span>Отклонено</span>
+    <strong>{{ candidate_summary.rejected }}</strong>
+  </article>
+  <article class="metric">
+    <span>Последнее обновление</span>
+    <strong class="small-value">{{ candidate_summary.last_refresh|utc }}</strong>
+  </article>
+</section>
 
 <section class="toolbar">
   <form method="get" action="/symbols" hx-get="/symbols" hx-target="#symbols-table"
         hx-push-url="true" class="filters">
     <input name="search" placeholder="Поиск базового актива" value="{{ search }}">
     <select name="filter">
-      {% for item in ["all", "eligible", "rejected", "enabled", "disabled"] %}
+      {% for item in ["eligible", "ready", "rejected", "all"] %}
         <option value="{{ item }}" {% if filter_name == item %}selected{% endif %}>
-          {% if item == "all" %}Все{% elif item == "eligible" %}Подходящие{% elif item == "rejected" %}Отклоненные{% elif item == "enabled" %}Включенные{% else %}Отключенные{% endif %}
+          {% if item == "eligible" %}Подходящие по фандингу{% elif item == "ready" %}Готово к анализу{% elif item == "rejected" %}Отклоненные{% else %}Все{% endif %}
         </option>
       {% endfor %}
     </select>
     <select name="sort">
-      {% for item in [
-        "funding_14d_stability",
-        "funding_14d_mean",
-        "funding_14d_positive_ratio",
-        "funding_14d_cumulative",
-        "funding_30d_estimate",
-        "current_positive_streak",
-        "base_asset",
-        "eligible",
-        "enabled",
-        "mapping_status",
-        "last_checked"
-      ] %}
+      {% for item in ["score", "current", "mean", "positive_ratio", "stability", "base_asset"] %}
         <option value="{{ item }}" {% if sort == item %}selected{% endif %}>
-          {% if item == "funding_14d_stability" %}Стабильность funding 14д{% elif item == "funding_14d_mean" %}Средний funding 14д{% elif item == "funding_14d_positive_ratio" %}Положительный funding 14д{% elif item == "funding_14d_cumulative" %}Кумулятивный funding 14д{% elif item == "funding_30d_estimate" %}Оценка funding 30д{% elif item == "current_positive_streak" %}Текущая серия{% elif item == "base_asset" %}Актив{% elif item == "eligible" %}Подходит{% elif item == "enabled" %}Включен{% elif item == "mapping_status" %}Статус mapping{% else %}Последняя проверка{% endif %}
+          {% if item == "score" %}Оценка фандинга{% elif item == "current" %}Текущий фандинг{% elif item == "mean" %}Средний 14д{% elif item == "positive_ratio" %}Положительные выплаты{% elif item == "stability" %}Стабильность{% else %}Актив{% endif %}
         </option>
       {% endfor %}
     </select>
     <select name="direction">
-      <option value="asc" {% if direction == "asc" %}selected{% endif %}>По возрастанию</option>
       <option value="desc" {% if direction == "desc" %}selected{% endif %}>По убыванию</option>
+      <option value="asc" {% if direction == "asc" %}selected{% endif %}>По возрастанию</option>
     </select>
     <button class="button secondary" type="submit">Применить</button>
   </form>

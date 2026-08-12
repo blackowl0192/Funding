@@ -10,118 +10,63 @@
     <table>
       <thead>
         <tr>
-          <th>Включен</th>
-          <th>Базовый актив</th>
-          <th>Spot symbol</th>
-          <th>Spot status</th>
-          <th>Futures symbol</th>
-          <th>Futures status</th>
-          <th>Подходит</th>
-          <th>Текущий funding</th>
-          <th>Следующий funding</th>
-          <th>Средний 14д</th>
+          <th>Монета</th>
+          <th>Лучшая площадка фьючерсов</th>
+          <th>Текущий фандинг</th>
+          <th>Средний фандинг 14д</th>
           <th>Медиана 14д</th>
-          <th>Положит. 14д</th>
-          <th>Текущая положит. серия</th>
-          <th>Кумулятивно 14д</th>
-          <th>Стабильность funding 14д</th>
-          <th>Оценка funding 30д</th>
-          <th>Gross funding estimate 30д</th>
-          <th>Качество данных</th>
-          <th>Обновлено</th>
-          <th>Статус mapping</th>
+          <th>Положительных выплат</th>
+          <th>Стабильность</th>
+          <th>Тренд</th>
+          <th>Оценка фандинга</th>
+          <th>Надежность</th>
+          <th>Доступных маршрутов</th>
+          <th>Готовых маршрутов</th>
+          <th>Статус</th>
           <th>Причина</th>
-          <th>Последняя проверка</th>
-          <th>Действия</th>
+          <th>Последнее обновление</th>
+          <th></th>
         </tr>
       </thead>
       <tbody>
-        {% for entry in symbols.entries %}
-          {% set funding = funding_by_asset.get(entry.base_asset) if funding_by_asset is defined else none %}
-          {% set stats14 = funding.statistics_14d if funding else none %}
-          {% set stats30 = funding.statistics_30d if funding else none %}
-          {% set current = funding.current if funding else none %}
-          <tr class="{% if not entry.enabled %}disabled-row{% endif %}">
+        {% for candidate in candidates %}
+          <tr>
+            <td class="mono">{{ candidate.base_asset }}</td>
             <td>
-              <span class="badge {% if entry.enabled %}ok{% else %}disabled{% endif %}">
-                {{ "Да" if entry.enabled else "Нет" }}
-              </span>
-            </td>
-            <td class="mono">{{ entry.base_asset }}</td>
-            <td>{{ entry.spot_symbol or "-" }}</td>
-            <td>{{ entry.spot_status or "-" }}</td>
-            <td>{{ entry.futures_symbol or "-" }}</td>
-            <td>{{ entry.futures_status or "-" }}</td>
-            <td>
-              <span class="badge {% if entry.strategy_eligible %}ok{% else %}error{% endif %}">
-                {{ entry.strategy_eligible|yes_no_ru }}
-              </span>
-            </td>
-            <td class="{% if current and current.last_funding_rate and current.last_funding_rate > 0 %}positive{% elif current and current.last_funding_rate and current.last_funding_rate < 0 %}negative{% endif %}">
-              {{ current.last_funding_rate|rate if current else "-" }}
-            </td>
-            <td class="small-value">{{ current.next_funding_time|utc if current else "-" }}</td>
-            <td>{{ stats14.mean_rate|rate if stats14 else "-" }}</td>
-            <td>{{ stats14.median_rate|rate if stats14 else "-" }}</td>
-            <td>{{ stats14.positive_ratio|ratio if stats14 else "-" }}</td>
-            <td>{{ stats14.current_positive_streak|streak(stats14.funding_interval_hours) if stats14 else "-" }}</td>
-            <td>{{ stats14.cumulative_rate|rate if stats14 else "-" }}</td>
-            <td>{{ stats14.stability_score if stats14 else "-" }}</td>
-            <td>{{ stats30.estimated_30d_rate|rate if stats30 else "-" }}</td>
-            <td>{{ funding.gross_funding_estimate_30d|money(quote_asset) if funding else "-" }}</td>
-            <td>
-              {% if stats14 %}
-                <span class="badge quality {{ stats14.data_quality.value|lower }}">{{ stats14.data_quality|status_ru }}</span>
+              {% if candidate.best_futures_exchange %}
+                <span class="badge status">{{ candidate.best_futures_exchange.value }}</span>
+                <div class="muted small-value">{{ candidate.best_futures_symbol }}</div>
               {% else %}
                 -
               {% endif %}
             </td>
-            <td class="small-value">{{ stats14.calculated_at|utc if stats14 else "-" }}</td>
-            <td><span class="badge status">{{ entry.mapping_status|status_ru }}</span></td>
-            <td class="reason">{{ entry.mapping_reason }}</td>
-            <td class="small-value">{{ entry.last_checked_at or "-" }}</td>
-            <td class="actions">
-              {% if entry.enabled %}
-                <form method="post" action="/symbols/{{ entry.base_asset }}/disable"
-                      hx-post="/symbols/{{ entry.base_asset }}/disable"
-                      hx-target="#symbols-table" hx-swap="outerHTML">
-                  <button class="icon-button" type="submit" title="Отключить">Отключить</button>
-                </form>
-              {% else %}
-                <form method="post" action="/symbols/{{ entry.base_asset }}/enable"
-                      hx-post="/symbols/{{ entry.base_asset }}/enable"
-                      hx-target="#symbols-table" hx-swap="outerHTML">
-                  <button class="icon-button" type="submit" title="Включить">Включить</button>
-                </form>
-              {% endif %}
-              <form method="post" action="/symbols/{{ entry.base_asset }}/refresh"
-                    hx-post="/symbols/{{ entry.base_asset }}/refresh"
-                    hx-target="#symbols-table" hx-swap="outerHTML">
-                <button class="icon-button" type="submit" title="Обновить">Обновить</button>
-              </form>
-              {% if entry.strategy_eligible and entry.enabled %}
-                <a class="icon-button" href="/funding/{{ entry.base_asset }}" title="Детали funding">Фандинг</a>
+            <td class="mono {% if candidate.current_funding_rate and candidate.current_funding_rate > 0 %}positive{% elif candidate.current_funding_rate and candidate.current_funding_rate < 0 %}negative{% endif %}">
+              {{ candidate.current_funding_rate|rate }}
+            </td>
+            <td class="mono">{{ candidate.mean_funding_rate|rate }}</td>
+            <td class="mono">{{ candidate.median_funding_rate|rate }}</td>
+            <td class="mono">{{ candidate.positive_ratio|ratio }}</td>
+            <td class="mono">{{ candidate.stability_score|decimal if candidate.stability_score is not none else "-" }}</td>
+            <td>{{ candidate.trend|status_ru if candidate.trend else "-" }}</td>
+            <td class="mono"><strong>{{ candidate.funding_score|decimal }}</strong></td>
+            <td>{{ candidate.reliability|status_ru }}</td>
+            <td class="mono">{{ candidate.available_routes_count }}</td>
+            <td class="mono">{{ candidate.analysis_ready_routes_count }}</td>
+            <td>{{ candidate.status|status_ru }}</td>
+            <td class="reason">{{ candidate.rejection_reason|status_ru if candidate.rejection_reason else "-" }}</td>
+            <td class="small-value">{{ candidate.evaluated_at|utc }}</td>
+            <td>
+              {% if candidate.status.value != "REJECTED" %}
+                <a class="button secondary" href="/funding/{{ candidate.base_asset }}{% if candidate.best_futures_exchange %}?exchange={{ candidate.best_futures_exchange.value }}{% endif %}">Фандинг</a>
               {% endif %}
             </td>
           </tr>
         {% else %}
           <tr>
-            <td colspan="23" class="empty-state">Символы еще не импортированы.</td>
+            <td colspan="16" class="empty-state">Кандидаты еще не обновлены.</td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-
-  <footer class="pagination">
-    <span>Страница {{ symbols.page }} из {{ symbols.total_pages }} · строк: {{ symbols.total }}</span>
-    <div>
-      {% if symbols.has_previous %}
-        <a class="button secondary" href="/symbols?page={{ symbols.page - 1 }}">Назад</a>
-      {% endif %}
-      {% if symbols.has_next %}
-        <a class="button secondary" href="/symbols?page={{ symbols.page + 1 }}">Вперед</a>
-      {% endif %}
-    </div>
-  </footer>
 </section>

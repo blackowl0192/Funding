@@ -1,0 +1,136 @@
+Stage 5.1 Fact Report For Stage 5.2
+Generated from existing DB state and last known validation results.
+
+1. Canonical assets: 974
+2. Assets with at least one Spot -> Perp route: 445
+3. FUNDING_ELIGIBLE: 333
+4. READY_FOR_ANALYSIS: 0
+5. REJECTED: 641
+6. Futures venue evaluations:
+   - Binance: 418 total, 282 eligible, 136 rejected
+   - Bybit: 410 total, 249 eligible, 161 rejected
+
+Current candidate thresholds:
+- History window: 14d
+- Bootstrap history: 30d
+- Mean funding: > 0
+- Median funding: > 0
+- Positive ratio: >= 70%
+- Stability: >= 60
+- Minimum funding events: 30
+- Allow current negative: true
+- Max current negative: -0.01%
+- Require good data quality: true
+
+Funding Candidate Score formula:
+stability = clamp(stability_score, 0, 100)
+positive_ratio = clamp(positive_ratio * 100, 0, 100)
+historical_rate = max(0, mean_14d * 0.4 + median_14d * 0.6)
+funding_strength = clamp(historical_rate / 0.0003 * 100, 0, 100)
+trend = IMPROVING 100 / STABLE 70 / DETERIORATING 20 / UNKNOWN 40
+score = 0.40 * stability
+      + 0.30 * positive_ratio
+      + 0.20 * funding_strength
+      + 0.10 * trend
+
+Reliability logic:
+- HIGH: data quality GOOD and event count >= min_events * 2
+- MEDIUM: event count >= min_events and data quality GOOD or PARTIAL
+- LOW: everything else
+
+TOP-20 candidates:
+
+Asset  Venue    Current  Mean14d  Median14d Positive Stability Trend      Score   Rel     Routes Ready Status
+TAC    BYBIT    0.0131%  0.0242%  0.0179%   100.0%   82.5300   IMPROVING  86.6500 HIGH    2      0     FUNDING_ELIGIBLE
+BAN    BINANCE  0.0146%  0.0213%  0.0157%   100.0%   83.0500   IMPROVING  85.1800 HIGH    2      0     FUNDING_ELIGIBLE
+TA     BINANCE  0.0376%  0.0178%  0.0149%   100.0%   85.1500   IMPROVING  84.7800 HIGH    2      0     FUNDING_ELIGIBLE
+H      BINANCE  0.0349%  0.0195%  0.0185%   100.0%   87.0300   STABLE     84.4100 HIGH    2      0     FUNDING_ELIGIBLE
+ASTR   BYBIT    0.0100%  0.0100%  0.0100%   100.0%   100.0000  STABLE     83.6700 MEDIUM  2      0     FUNDING_ELIGIBLE
+CKB    BYBIT    0.0100%  0.0100%  0.0100%   100.0%   100.0000  STABLE     83.6700 MEDIUM  2      0     FUNDING_ELIGIBLE
+DUSK   BYBIT    0.0100%  0.0100%  0.0100%   100.0%   100.0000  STABLE     83.6700 MEDIUM  2      0     FUNDING_ELIGIBLE
+GTC    BINANCE  0.0100%  0.0100%  0.0100%   100.0%   100.0000  STABLE     83.6700 MEDIUM  1      0     FUNDING_ELIGIBLE
+LQTY   BYBIT    0.0100%  0.0100%  0.0100%   100.0%   100.0000  STABLE     83.6700 MEDIUM  2      0     FUNDING_ELIGIBLE
+OG     BYBIT    0.0100%  0.0100%  0.0100%   100.0%   100.0000  STABLE     83.6700 MEDIUM  2      0     FUNDING_ELIGIBLE
+DASH   BYBIT    0.0100%  0.0100%  0.0100%   100.0%   99.4100   STABLE     83.4200 MEDIUM  2      0     FUNDING_ELIGIBLE
+XVG    BYBIT    0.0208%  0.0243%  0.0100%   100.0%   81.9400   IMPROVING  83.2500 MEDIUM  2      0     FUNDING_ELIGIBLE
+WOO    BYBIT    0.0100%  0.0098%  0.0100%   100.0%   98.6500   STABLE     83.0900 MEDIUM  4      0     FUNDING_ELIGIBLE
+CHR    BYBIT    0.0100%  0.0198%  0.0100%   100.0%   80.0000   IMPROVING  81.2900 MEDIUM  2      0     FUNDING_ELIGIBLE
+MAVIA  BINANCE  0.0535%  0.0158%  0.0090%   100.0%   82.8800   IMPROVING  80.9800 HIGH    2      0     FUNDING_ELIGIBLE
+LRC    BYBIT    0.0100%  0.0114%  0.0100%   100.0%   84.1200   IMPROVING  80.6900 MEDIUM  1      0     FUNDING_ELIGIBLE
+VELO   BYBIT    0.0100%  0.0107%  0.0100%   100.0%   91.8400   STABLE     80.5800 MEDIUM  1      0     FUNDING_ELIGIBLE
+PEOPLE BINANCE  0.0100%  0.0085%  0.0100%   95.2%    88.8700   IMPROVING  80.3900 MEDIUM  4      0     FUNDING_ELIGIBLE
+ALCH   BINANCE  0.0050%  0.0050%  0.0050%   100.0%   100.0000  STABLE     80.3300 HIGH    2      0     FUNDING_ELIGIBLE
+ALPINE BYBIT    0.0050%  0.0050%  0.0050%   100.0%   100.0000  STABLE     80.3300 HIGH    2      0     FUNDING_ELIGIBLE
+
+TOP rejected reasons:
+- NO_AVAILABLE_ROUTE: 529
+- MEAN_FUNDING_TOO_LOW: 72
+- STABILITY_TOO_LOW: 15
+- POSITIVE_RATIO_TOO_LOW: 14
+- POOR_DATA_QUALITY: 6
+- CURRENT_FUNDING_TOO_NEGATIVE: 4
+- MEDIAN_FUNDING_TOO_LOW: 1
+
+Confirmations:
+- 14d statistics use realized funding_events. Confirmed: eligible candidates without realized events = 0.
+- Funding belongs to Futures venue. Confirmed: best futures exchange mismatches = 0.
+- Incremental funding sync confirmed. The second refresh used latest-event overlap and inserted 0 new events for many symbols while counting existing overlap rows.
+- Rejected assets are not deleted from metadata DB. Confirmed: 641 rejected current candidates and 974 symbols rows remain.
+
+Refresh state:
+- Last refresh status: COMPLETED
+- Started: 2026-08-11 08:48:54 UTC
+- Completed: 2026-08-11 08:55:12 UTC
+- Last duration: 378.02s
+- Average finished refresh duration: 422.22s
+- Max finished refresh duration: 466.42s
+- API errors in last refresh: 0
+
+Stage 4.6 funding observer:
+- captured promised: 0
+- confirmed realized: 0
+- pending: 8
+- missed / not found: 0
+- failed: 0
+
+Last known validation results after Stage 5.1:
+- pytest: 227 passed, 2 warnings
+- ruff check .: All checks passed
+- mypy src: Success, no issues found in 56 source files
+
+BLOCKERS BEFORE STAGE 5.2
+
+Only real issues that may make route ranking financially wrong:
+
+1. Route market snapshots are not universe-ready:
+   - 16 of 1261 eligible routes had route_market_snapshots.
+   - Newest snapshot age was about 14759 seconds at report time.
+   - Stage 5.2 must refresh Spot/Futures Bid/Ask immediately before ranking.
+
+2. Order books, VWAP, slippage, and executable entry basis are on-demand, not precomputed for all candidates.
+   - Stage 5.2 must fetch fresh order books per ranked route.
+
+3. Bybit fee schedules are not reviewed:
+   - TIGER + BYBIT + SPOT has fee_review_required = true and zero fees.
+   - TIGER + BYBIT + PERPETUAL has fee_review_required = true and zero fees.
+   - Any Bybit route economics/ranking is financially unsafe until reviewed.
+
+4. Bybit capital allocation is enabled but all limits are zero:
+   - available_capital_usdt = 0
+   - spot_budget_limit = 0
+   - futures_margin_budget_limit = 0
+   - Bybit routes can be discovered but should not rank as executable until capital is configured.
+
+5. Current leverage in DB is 1x.
+   - Verify before Stage 5.2 if route ranking assumes 2x.
+
+6. READY_FOR_ANALYSIS is 0.
+   - This is expected from current stale/sparse market readiness.
+   - Stage 5.2 must not treat FUNDING_ELIGIBLE as executable.
+
+7. Strategy Economics and hedge sizing exist, but must only run on:
+   - fresh market data;
+   - valid reviewed fee schedules;
+   - configured capital allocation;
+   - non-stale route market/order book data.
+   Unavailable economics must not be ranked as opportunities.

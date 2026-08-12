@@ -24,6 +24,7 @@ from funding_terminal.domain.models import DashboardStats, TradingSettings
 from funding_terminal.exchange.binance.client import BinancePublicClient
 from funding_terminal.exchange.registry import ExchangeAdapterRegistry, build_exchange_registry
 from funding_terminal.main import setup_logging
+from funding_terminal.repositories.candidate_repository import FundingCandidateRepository
 from funding_terminal.repositories.exchange_repository import (
     CapitalAllocationRepository,
     ExchangeInstrumentRepository,
@@ -33,6 +34,7 @@ from funding_terminal.repositories.exchange_repository import (
 from funding_terminal.repositories.funding_repository import (
     FundingCurrentRepository,
     FundingEventRepository,
+    FundingSettlementObservationRepository,
     FundingStatisticsRepository,
     FundingSyncRepository,
 )
@@ -48,6 +50,16 @@ from funding_terminal.services.exchange_service import (
     RouteGenerationService,
     format_availability_lines,
     format_route_lines,
+)
+from funding_terminal.services.funding_candidate_service import (
+    FundingCandidateDiscoveryService,
+    format_candidate_refresh_lines,
+    format_candidate_table_lines,
+)
+from funding_terminal.services.funding_observer_service import (
+    FundingSettlementObservationService,
+    format_observer_run_lines,
+    format_observer_status_lines,
 )
 from funding_terminal.services.funding_persistence_service import (
     FundingPersistenceService,
@@ -141,6 +153,34 @@ def _build_parser() -> argparse.ArgumentParser:
     sync_funding_parser.add_argument("--all-exchanges", action="store_true")
     funding_status_parser = subparsers.add_parser("funding-status")
     funding_status_parser.add_argument("--exchange", action="append", choices=_exchange_choices())
+    funding_observer_status_parser = subparsers.add_parser("funding-observer-status")
+    funding_observer_status_parser.add_argument(
+        "--exchange", action="append", choices=_exchange_choices()
+    )
+    funding_observer_status_parser.add_argument("--symbols", default="")
+    funding_observer_once_parser = subparsers.add_parser("funding-observer-once")
+    funding_observer_once_parser.add_argument(
+        "--exchange", action="append", choices=_exchange_choices()
+    )
+    funding_observer_once_parser.add_argument("--symbols", default="")
+    funding_observer_parser = subparsers.add_parser("funding-observer")
+    funding_observer_parser.add_argument("--exchange", action="append", choices=_exchange_choices())
+    funding_observer_parser.add_argument("--symbols", default="")
+    funding_observer_parser.add_argument("--poll-seconds", type=int, default=None)
+    refresh_candidates_parser = subparsers.add_parser("refresh-candidates")
+    refresh_candidates_parser.add_argument(
+        "--exchange", action="append", choices=_exchange_choices()
+    )
+    candidates_parser = subparsers.add_parser("candidates")
+    candidates_parser.add_argument("--show-rejected", action="store_true")
+    candidates_parser.add_argument("--limit", type=int, default=20)
+    candidates_parser.add_argument(
+        "--sort",
+        choices=["score", "current", "mean", "positive_ratio", "stability", "base_asset"],
+        default="score",
+    )
+    candidates_parser.add_argument("--direction", choices=["asc", "desc"], default="desc")
+    subparsers.add_parser("candidate-status")
     funding_report_parser = subparsers.add_parser("funding-report")
     funding_report_parser.add_argument("--window", type=int, choices=[7, 14, 30], default=14)
     funding_report_parser.add_argument("--limit", type=int, default=20)
@@ -173,7 +213,7 @@ def _build_parser() -> argparse.ArgumentParser:
     size_route_parser.add_argument(
         "--execution-mode",
         choices=[ExecutionMode.MAKER.value, ExecutionMode.TAKER.value],
-        default=ExecutionMode.TAKER.value,
+        default="",
     )
     size_route_parser.add_argument(
         "--fee-deduction-asset",
@@ -199,7 +239,7 @@ def _build_parser() -> argparse.ArgumentParser:
     economics_parser.add_argument(
         "--execution-mode",
         choices=[ExecutionMode.MAKER.value, ExecutionMode.TAKER.value],
-        default=ExecutionMode.TAKER.value,
+        default="",
     )
     economics_parser.add_argument(
         "--fee-deduction-asset",
@@ -276,6 +316,18 @@ async def _run_async(args: argparse.Namespace, settings: Settings) -> int:
             return await _sync_funding(db, registry, args)
         if args.command == "funding-status":
             return await _funding_status(db, args)
+        if args.command == "funding-observer-status":
+            return await _funding_observer_status(db, registry, settings, args)
+        if args.command == "funding-observer-once":
+            return await _funding_observer_once(db, registry, settings, args)
+        if args.command == "funding-observer":
+            return await _funding_observer(db, registry, settings, args)
+        if args.command == "refresh-candidates":
+            return await _refresh_candidates(db, registry, settings, args)
+        if args.command == "candidates":
+            return await _candidates(db, args)
+        if args.command == "candidate-status":
+            return await _candidate_status(db)
         if args.command == "funding-report":
             return await _funding_report(db, args)
         if args.command == "funding-health":
@@ -283,9 +335,9 @@ async def _run_async(args: argparse.Namespace, settings: Settings) -> int:
         if args.command == "sync-market":
             return await _sync_market(db, registry, settings, args)
         if args.command == "market-status":
-            return await _market_status(db)
+            return await _market_status(db, settings)
         if args.command == "route-market":
-            return await _route_market(db, args)
+            return await _route_market(db, settings, args)
         if args.command == "analyze-route":
             return await _analyze_route(db, registry, args)
         if args.command == "size-route":
@@ -427,6 +479,94 @@ async def _funding_status(db: Database, args: argparse.Namespace) -> int:
     return 0
 
 
+async def _funding_observer_status(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+    args: argparse.Namespace,
+) -> int:
+    summary = await _funding_observer_service(db, registry, settings).status(
+        symbols=_parse_symbol_list(args.symbols),
+        exchanges=_parse_observer_exchanges(args),
+    )
+    for line in format_observer_status_lines(summary):
+        print(line)
+    return 0
+
+
+async def _funding_observer_once(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+    args: argparse.Namespace,
+) -> int:
+    result = await _funding_observer_service(db, registry, settings).run_once(
+        symbols=_parse_symbol_list(args.symbols),
+        exchanges=_parse_observer_exchanges(args),
+    )
+    for line in format_observer_run_lines(result):
+        print(line)
+    return 0
+
+
+async def _funding_observer(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+    args: argparse.Namespace,
+) -> int:
+    await _funding_observer_service(db, registry, settings).run_forever(
+        symbols=_parse_symbol_list(args.symbols),
+        exchanges=_parse_observer_exchanges(args),
+        poll_seconds=args.poll_seconds,
+    )
+    return 0
+
+
+async def _refresh_candidates(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+    args: argparse.Namespace,
+) -> int:
+    result = await _candidate_discovery_service(db, registry, settings).refresh(
+        exchanges=_parse_candidate_exchanges(args),
+    )
+    for line in format_candidate_refresh_lines(result):
+        print(line)
+    return 0 if result.run.status.value != "FAILED" else 1
+
+
+async def _candidates(db: Database, args: argparse.Namespace) -> int:
+    if args.limit < 1:
+        print("error: --limit must be positive", file=sys.stderr)
+        return 2
+    rows = await FundingCandidateRepository(db).list_candidates(
+        show_rejected=args.show_rejected,
+        sort=args.sort,
+        direction=args.direction,
+        limit=args.limit,
+    )
+    for line in format_candidate_table_lines(rows):
+        print(line)
+    return 0
+
+
+async def _candidate_status(db: Database) -> int:
+    summary = await FundingCandidateRepository(db).status_summary()
+    print(f"discovered_assets: {summary.discovered_assets}")
+    print(f"assets_with_routes: {summary.assets_with_routes}")
+    print(f"funding_eligible: {summary.funding_eligible}")
+    print(f"ready_for_analysis: {summary.ready_for_analysis}")
+    print(f"rejected: {summary.rejected}")
+    print(f"last_refresh: {summary.last_refresh or 'never'}")
+    print(
+        "last_successful_funding_sync: "
+        f"{summary.last_successful_funding_sync or 'never'}"
+    )
+    return 0
+
+
 async def _funding_report(db: Database, args: argparse.Namespace) -> int:
     settings_repo = SettingsRepository(db)
     settings = await settings_repo.get()
@@ -497,17 +637,18 @@ async def _sync_market(
     return 0 if result.failed == 0 else 1
 
 
-async def _market_status(db: Database) -> int:
+async def _market_status(db: Database, settings: Settings) -> int:
     summary = await load_market_status(
         MarketQuoteRepository(db),
         RouteMarketSnapshotRepository(db),
+        stale_seconds=settings.market_data_stale_seconds,
     )
     for line in format_market_status_lines(summary):
         print(line)
     return 0
 
 
-async def _route_market(db: Database, args: argparse.Namespace) -> int:
+async def _route_market(db: Database, settings: Settings, args: argparse.Namespace) -> int:
     if args.limit < 1:
         print("error: --limit must be positive", file=sys.stderr)
         return 2
@@ -515,6 +656,7 @@ async def _route_market(db: Database, args: argparse.Namespace) -> int:
         base_asset=args.symbol or None,
         limit=args.limit,
         sort=args.sort,
+        stale_seconds=settings.market_data_stale_seconds,
     )
     for line in format_route_market_lines(rows):
         print(line)
@@ -558,6 +700,12 @@ async def _size_route(
     if args.limit < 1:
         print("error: --limit must be positive", file=sys.stderr)
         return 2
+    trading_settings = await SettingsRepository(db).get()
+    execution_mode = (
+        ExecutionMode(args.execution_mode)
+        if args.execution_mode
+        else trading_settings.default_execution_mode
+    )
     computation = await HedgeSizingService(
         registry,
         StrategyRouteRepository(db),
@@ -569,7 +717,7 @@ async def _size_route(
         args.route_id,
         spot_budget=spot_budget,
         leverage=args.leverage,
-        execution_mode=ExecutionMode(args.execution_mode),
+        execution_mode=execution_mode,
         fee_deduction_asset=(
             FeeDeductionAsset(args.fee_deduction_asset)
             if args.fee_deduction_asset
@@ -599,6 +747,12 @@ async def _economics(
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    trading_settings = await SettingsRepository(db).get()
+    execution_mode = (
+        ExecutionMode(args.execution_mode)
+        if args.execution_mode
+        else trading_settings.default_execution_mode
+    )
     computation = await StrategyEconomicsService(
         registry,
         StrategyRouteRepository(db),
@@ -616,7 +770,7 @@ async def _economics(
         holding_days=holding_days,
         funding_scenario=FundingScenario(args.funding_scenario.upper()),
         basis_scenario=BasisScenario(args.basis_scenario.upper()),
-        execution_mode=ExecutionMode(args.execution_mode),
+        execution_mode=execution_mode,
         fee_deduction_asset=(
             FeeDeductionAsset(args.fee_deduction_asset)
             if args.fee_deduction_asset
@@ -640,6 +794,60 @@ def _funding_sync_service(
     return MultiExchangeFundingSyncService(sync_state, events, current, statistics, registry)
 
 
+def _funding_observer_service(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+) -> FundingSettlementObservationService:
+    sync_repo = FundingSyncRepository(db)
+    current_repo = FundingCurrentRepository(db)
+    return FundingSettlementObservationService(
+        registry,
+        sync_repo,
+        current_repo,
+        FundingSettlementObservationRepository(db),
+        MultiExchangeFundingSyncService(
+            sync_repo,
+            FundingEventRepository(db),
+            current_repo,
+            FundingStatisticsRepository(db),
+            registry,
+        ),
+        settings,
+    )
+
+
+def _candidate_discovery_service(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+) -> FundingCandidateDiscoveryService:
+    sync_repo = FundingSyncRepository(db)
+    current_repo = FundingCurrentRepository(db)
+    statistics_repo = FundingStatisticsRepository(db)
+    return FundingCandidateDiscoveryService(
+        settings=settings,
+        registry=registry,
+        symbols=SymbolRepository(db),
+        instruments=ExchangeInstrumentRepository(db),
+        routes=StrategyRouteRepository(db),
+        settings_repo=SettingsRepository(db),
+        candidates=FundingCandidateRepository(db),
+        funding_sync=MultiExchangeFundingSyncService(
+            sync_repo,
+            FundingEventRepository(db),
+            current_repo,
+            statistics_repo,
+            registry,
+        ),
+        funding_statistics=statistics_repo,
+        funding_sync_repo=sync_repo,
+        fee_schedules=FeeScheduleRepository(db),
+        capital_allocations=CapitalAllocationRepository(db),
+        route_markets=RouteMarketSnapshotRepository(db),
+    )
+
+
 def _parse_symbol_list(raw_symbols: str) -> tuple[str, ...]:
     if not raw_symbols.strip():
         return ()
@@ -657,6 +865,16 @@ def _parse_funding_exchanges(args: argparse.Namespace) -> tuple[Exchange, ...]:
         return tuple(Exchange)
     parsed = _parse_exchange_filters(getattr(args, "exchange", None))
     return parsed or (Exchange.BINANCE,)
+
+
+def _parse_observer_exchanges(args: argparse.Namespace) -> tuple[Exchange, ...]:
+    parsed = _parse_exchange_filters(getattr(args, "exchange", None))
+    return parsed or tuple(Exchange)
+
+
+def _parse_candidate_exchanges(args: argparse.Namespace) -> tuple[Exchange, ...]:
+    parsed = _parse_exchange_filters(getattr(args, "exchange", None))
+    return parsed or tuple(Exchange)
 
 
 def _parse_optional_exchange(value: str | None) -> Exchange | None:

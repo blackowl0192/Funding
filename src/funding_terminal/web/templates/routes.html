@@ -79,8 +79,8 @@
 
 <section class="panel">
   <div class="section-header">
-    <h2>Подходящие маршруты</h2>
-    <span class="muted">LONG Spot + SHORT USDT perpetual через TIGER</span>
+    <h2>Доступные маршруты</h2>
+    <span class="muted">Instrument route exists; готовность к анализу считается отдельно</span>
   </div>
   <div class="table-wrap">
     <table>
@@ -102,6 +102,7 @@
           <th>Оценка funding 30д</th>
           <th>Broker</th>
           <th>Источник funding</th>
+          <th>Плановая готовность</th>
           <th></th>
         </tr>
       </thead>
@@ -109,6 +110,7 @@
         {% for route in routes %}
           {% set market = market_by_route.get(route.id) if route.id else none %}
           {% set funding = funding_by_futures.get(route.futures_instrument_id) %}
+          {% set planning = planning_by_route.get(route.id) if route.id else none %}
           <tr>
             <td class="mono">{{ route.base_asset }}</td>
             <td>{{ route.spot_exchange.value }}</td>
@@ -140,6 +142,7 @@
             <td class="mono">{{ funding.statistics_30d.estimated_30d_rate|rate if funding and funding.statistics_30d else "-" }}</td>
             <td>{{ route.execution_broker.value }}</td>
             <td>{{ route.funding_exchange.value }}</td>
+            <td>{{ planning|status_ru if planning else "Маршрут доступен" }}</td>
             <td>
               {% if route.id %}
                 <a class="button secondary" href="/routes/{{ route.id }}">Открыть</a>
@@ -147,7 +150,7 @@
             </td>
           </tr>
         {% else %}
-          <tr><td colspan="17" class="empty-state">Маршруты еще не сгенерированы.</td></tr>
+          <tr><td colspan="18" class="empty-state">Маршруты еще не сгенерированы.</td></tr>
         {% endfor %}
       </tbody>
     </table>

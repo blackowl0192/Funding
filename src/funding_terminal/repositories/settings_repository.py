@@ -30,7 +30,17 @@ class SettingsRepository:
                    exit_min_positive_persistence,
                    exit_short_window_events,
                    watch_short_mean_threshold,
-                   funding_trend_tolerance_rate
+                   funding_trend_tolerance_rate,
+                   candidate_history_days,
+                   candidate_min_mean_funding_rate,
+                   candidate_min_median_funding_rate,
+                   candidate_min_positive_ratio,
+                   candidate_min_stability_score,
+                   candidate_min_funding_events,
+                   candidate_allow_current_negative,
+                   candidate_max_current_negative_rate,
+                   candidate_require_good_data_quality,
+                   candidate_bootstrap_history_days
             FROM trading_settings
             WHERE id = 1
             """
@@ -54,6 +64,16 @@ class SettingsRepository:
             exit_short_window_events=int(row["exit_short_window_events"]),
             watch_short_mean_threshold=Decimal(row["watch_short_mean_threshold"]),
             funding_trend_tolerance_rate=Decimal(row["funding_trend_tolerance_rate"]),
+            candidate_history_days=int(row["candidate_history_days"]),
+            candidate_min_mean_funding_rate=Decimal(row["candidate_min_mean_funding_rate"]),
+            candidate_min_median_funding_rate=Decimal(row["candidate_min_median_funding_rate"]),
+            candidate_min_positive_ratio=Decimal(row["candidate_min_positive_ratio"]),
+            candidate_min_stability_score=Decimal(row["candidate_min_stability_score"]),
+            candidate_min_funding_events=int(row["candidate_min_funding_events"]),
+            candidate_allow_current_negative=bool(row["candidate_allow_current_negative"]),
+            candidate_max_current_negative_rate=Decimal(row["candidate_max_current_negative_rate"]),
+            candidate_require_good_data_quality=bool(row["candidate_require_good_data_quality"]),
+            candidate_bootstrap_history_days=int(row["candidate_bootstrap_history_days"]),
         )
 
     async def update(self, settings: TradingSettings) -> None:
@@ -77,11 +97,22 @@ class SettingsRepository:
                 exit_short_window_events,
                 watch_short_mean_threshold,
                 funding_trend_tolerance_rate,
+                candidate_history_days,
+                candidate_min_mean_funding_rate,
+                candidate_min_median_funding_rate,
+                candidate_min_positive_ratio,
+                candidate_min_stability_score,
+                candidate_min_funding_events,
+                candidate_allow_current_negative,
+                candidate_max_current_negative_rate,
+                candidate_require_good_data_quality,
+                candidate_bootstrap_history_days,
                 updated_at
             )
             VALUES (
                 1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-                $11, $12, $13, $14, $15, $16, NOW()
+                $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+                $21, $22, $23, $24, $25, $26, NOW()
             )
             ON CONFLICT (id) DO UPDATE SET
                 total_capital = EXCLUDED.total_capital,
@@ -100,6 +131,16 @@ class SettingsRepository:
                 exit_short_window_events = EXCLUDED.exit_short_window_events,
                 watch_short_mean_threshold = EXCLUDED.watch_short_mean_threshold,
                 funding_trend_tolerance_rate = EXCLUDED.funding_trend_tolerance_rate,
+                candidate_history_days = EXCLUDED.candidate_history_days,
+                candidate_min_mean_funding_rate = EXCLUDED.candidate_min_mean_funding_rate,
+                candidate_min_median_funding_rate = EXCLUDED.candidate_min_median_funding_rate,
+                candidate_min_positive_ratio = EXCLUDED.candidate_min_positive_ratio,
+                candidate_min_stability_score = EXCLUDED.candidate_min_stability_score,
+                candidate_min_funding_events = EXCLUDED.candidate_min_funding_events,
+                candidate_allow_current_negative = EXCLUDED.candidate_allow_current_negative,
+                candidate_max_current_negative_rate = EXCLUDED.candidate_max_current_negative_rate,
+                candidate_require_good_data_quality = EXCLUDED.candidate_require_good_data_quality,
+                candidate_bootstrap_history_days = EXCLUDED.candidate_bootstrap_history_days,
                 updated_at = NOW()
             """,
             settings.total_capital,
@@ -118,4 +159,14 @@ class SettingsRepository:
             settings.exit_short_window_events,
             settings.watch_short_mean_threshold,
             settings.funding_trend_tolerance_rate,
+            settings.candidate_history_days,
+            settings.candidate_min_mean_funding_rate,
+            settings.candidate_min_median_funding_rate,
+            settings.candidate_min_positive_ratio,
+            settings.candidate_min_stability_score,
+            settings.candidate_min_funding_events,
+            settings.candidate_allow_current_negative,
+            settings.candidate_max_current_negative_rate,
+            settings.candidate_require_good_data_quality,
+            settings.candidate_bootstrap_history_days,
         )
