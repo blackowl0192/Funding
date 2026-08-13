@@ -167,23 +167,24 @@ class FundingEventRepository:
         start_at: datetime | None = None,
         end_at: datetime | None = None,
         limit: int | None = None,
+        offset: int = 0,
+        descending: bool = False,
     ) -> tuple[FundingEvent, ...]:
-        if futures_instrument_id is not None:
-            clauses = ["fe.futures_instrument_id = $1"]
-            params: list[object] = [futures_instrument_id]
-        else:
-            clauses = ["fe.symbol_id = $1"]
-            params = [symbol_id]
-        if start_at is not None:
-            params.append(start_at)
-            clauses.append(f"fe.funding_time >= ${len(params)}")
-        if end_at is not None:
-            params.append(end_at)
-            clauses.append(f"fe.funding_time <= ${len(params)}")
+        clauses, params = _event_filters(
+            symbol_id,
+            futures_instrument_id=futures_instrument_id,
+            start_at=start_at,
+            end_at=end_at,
+        )
         limit_sql = ""
         if limit is not None:
             params.append(limit)
             limit_sql = f"LIMIT ${len(params)}"
+        offset_sql = ""
+        if offset > 0:
+            params.append(offset)
+            offset_sql = f"OFFSET ${len(params)}"
+        order_direction = "DESC" if descending else "ASC"
         rows = await self._db.fetch(
             f"""
             SELECT fe.symbol_id,
@@ -198,12 +199,37 @@ class FundingEventRepository:
             FROM funding_events fe
             LEFT JOIN exchanges e ON e.id = fe.exchange_id
             WHERE {" AND ".join(clauses)}
-            ORDER BY fe.funding_time ASC
+            ORDER BY fe.funding_time {order_direction}
             {limit_sql}
+            {offset_sql}
             """,
             *params,
         )
         return tuple(_event_from_row(row) for row in rows)
+
+    async def count_events(
+        self,
+        symbol_id: int,
+        *,
+        futures_instrument_id: int | None = None,
+        start_at: datetime | None = None,
+        end_at: datetime | None = None,
+    ) -> int:
+        clauses, params = _event_filters(
+            symbol_id,
+            futures_instrument_id=futures_instrument_id,
+            start_at=start_at,
+            end_at=end_at,
+        )
+        value = await self._db.fetchval(
+            f"""
+            SELECT COUNT(*)::int
+            FROM funding_events fe
+            WHERE {" AND ".join(clauses)}
+            """,
+            *params,
+        )
+        return _int(value or 0)
 
 
 class FundingCurrentRepository:
@@ -379,6 +405,36 @@ class FundingCurrentRepository:
             LEFT JOIN exchanges e ON e.id = c.exchange_id
             WHERE c.futures_instrument_id = ANY($1::bigint[])
             ORDER BY c.next_funding_time NULLS LAST, c.futures_symbol
+            """,
+            instrument_ids,
+        )
+        return tuple(_current_from_row(row) for row in rows)
+
+    async def list_for_instrument_ids(
+        self,
+        futures_instrument_ids: Sequence[int],
+    ) -> tuple[FundingCurrent, ...]:
+        instrument_ids = sorted({int(item) for item in futures_instrument_ids})
+        if not instrument_ids:
+            return ()
+        rows = await self._db.fetch(
+            """
+            SELECT c.symbol_id,
+                   c.futures_symbol,
+                   c.mark_price,
+                   c.index_price,
+                   c.last_funding_rate,
+                   c.next_funding_time,
+                   c.interest_rate,
+                   c.funding_interval_hours,
+                   c.updated_at,
+                   c.exchange_id,
+                   c.futures_instrument_id,
+                   e.code AS exchange_code
+            FROM funding_current c
+            LEFT JOIN exchanges e ON e.id = c.exchange_id
+            WHERE c.futures_instrument_id = ANY($1::bigint[])
+            ORDER BY c.futures_symbol
             """,
             instrument_ids,
         )
@@ -608,6 +664,7 @@ class FundingStatisticsRepository:
         sort: str = "stability",
         direction: str = "desc",
         limit: int = 200,
+        offset: int = 0,
         exchange: Exchange | None = None,
     ) -> tuple[FundingTableRow, ...]:
         order_column = FUNDING_SORT_COLUMNS.get(sort, FUNDING_SORT_COLUMNS["stability"])
@@ -765,12 +822,69 @@ class FundingStatisticsRepository:
               AND ($2::text IS NULL OR e.code = $2)
             ORDER BY {order_column} {order_direction}, s.base_asset ASC
             LIMIT $3
+            OFFSET $4
             """,
             window_days,
             exchange.value if exchange else None,
             limit,
+            offset,
         )
         return tuple(_table_row_from_row(row, settings) for row in rows)
+
+    async def count_table_rows(
+        self,
+        *,
+        exchange: Exchange | None = None,
+    ) -> int:
+        value = await self._db.fetchval(
+            """
+            SELECT COUNT(*)::int
+            FROM symbols s
+            JOIN exchange_instruments fi
+                ON fi.base_asset = s.base_asset
+               AND fi.quote_asset = COALESCE(s.quote_asset, 'USDT')
+               AND fi.market_type = 'PERPETUAL'
+               AND fi.contract_type = 'PERPETUAL'
+               AND fi.margin_asset = 'USDT'
+               AND fi.status = 'TRADING'
+               AND fi.trading_allowed = TRUE
+            JOIN exchanges e ON e.id = fi.exchange_id
+            WHERE s.strategy_eligible = TRUE
+              AND s.enabled = TRUE
+              AND e.enabled = TRUE
+              AND ($1::text IS NULL OR e.code = $1)
+            """,
+            exchange.value if exchange else None,
+        )
+        return _int(value or 0)
+
+    async def list_by_instrument_ids(
+        self,
+        futures_instrument_ids: Sequence[int],
+        *,
+        window_days: int = 14,
+    ) -> tuple[FundingStatistics, ...]:
+        instrument_ids = sorted({int(item) for item in futures_instrument_ids})
+        if not instrument_ids:
+            return ()
+        rows = await self._db.fetch(
+            """
+            SELECT fs.*, e.code AS exchange_code
+            FROM funding_statistics fs
+            LEFT JOIN exchanges e ON e.id = fs.exchange_id
+            WHERE fs.futures_instrument_id = ANY($1::bigint[])
+              AND fs.window_days = $2
+            ORDER BY fs.futures_instrument_id
+            """,
+            instrument_ids,
+            window_days,
+        )
+        statistics: list[FundingStatistics] = []
+        for row in rows:
+            item = _statistics_from_row(row)
+            if item is not None:
+                statistics.append(item)
+        return tuple(statistics)
 
 
 class FundingSettlementObservationRepository:
@@ -975,6 +1089,7 @@ class FundingSettlementObservationRepository:
         self,
         *,
         limit: int = 50,
+        offset: int = 0,
         futures_instrument_id: int | None = None,
     ) -> tuple[FundingSettlementObservation, ...]:
         params: list[object] = []
@@ -983,6 +1098,9 @@ class FundingSettlementObservationRepository:
             params.append(futures_instrument_id)
             where = "WHERE fso.futures_instrument_id = $1"
         params.append(limit)
+        limit_param = len(params)
+        params.append(offset)
+        offset_param = len(params)
         rows = await self._db.fetch(
             f"""
             SELECT fso.*,
@@ -995,11 +1113,32 @@ class FundingSettlementObservationRepository:
             JOIN exchanges e ON e.id = ei.exchange_id
             {where}
             ORDER BY fso.funding_time DESC
-            LIMIT ${len(params)}
+            LIMIT ${limit_param}
+            OFFSET ${offset_param}
             """,
             *params,
         )
         return tuple(_observation_from_row(row) for row in rows)
+
+    async def count_recent(
+        self,
+        *,
+        futures_instrument_id: int | None = None,
+    ) -> int:
+        params: list[object] = []
+        where = ""
+        if futures_instrument_id is not None:
+            params.append(futures_instrument_id)
+            where = "WHERE fso.futures_instrument_id = $1"
+        value = await self._db.fetchval(
+            f"""
+            SELECT COUNT(*)::int
+            FROM funding_settlement_observations fso
+            {where}
+            """,
+            *params,
+        )
+        return _int(value or 0)
 
 
 class FundingSyncRepository:
@@ -1311,6 +1450,28 @@ def _observation_from_row(row: Mapping[str, object]) -> FundingSettlementObserva
         created_at=_datetime_or_none(_row_get(row, "created_at")),
         updated_at=_datetime_or_none(_row_get(row, "updated_at")),
     )
+
+
+def _event_filters(
+    symbol_id: int,
+    *,
+    futures_instrument_id: int | None,
+    start_at: datetime | None,
+    end_at: datetime | None,
+) -> tuple[list[str], list[object]]:
+    if futures_instrument_id is not None:
+        clauses = ["fe.futures_instrument_id = $1"]
+        params: list[object] = [futures_instrument_id]
+    else:
+        clauses = ["fe.symbol_id = $1"]
+        params = [symbol_id]
+    if start_at is not None:
+        params.append(start_at)
+        clauses.append(f"fe.funding_time >= ${len(params)}")
+    if end_at is not None:
+        params.append(end_at)
+        clauses.append(f"fe.funding_time <= ${len(params)}")
+    return clauses, params
 
 
 def _event_from_row(row: Mapping[str, object]) -> FundingEvent:

@@ -5,7 +5,13 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from funding_terminal.db.database import Database
-from funding_terminal.domain.enums import Exchange, ExecutionBroker, MarketType, RouteStatus
+from funding_terminal.domain.enums import (
+    CandidateStatus,
+    Exchange,
+    ExecutionBroker,
+    MarketType,
+    RouteStatus,
+)
 from funding_terminal.domain.funding import FundingSymbol
 from funding_terminal.domain.routes import (
     ExchangeAvailability,
@@ -510,6 +516,132 @@ class StrategyRouteRepository:
         )
         return tuple(_route_from_row(row) for row in rows)
 
+    async def list_candidate_routes(
+        self,
+        *,
+        base_asset: str | None = None,
+        spot_exchange: Exchange | None = None,
+        futures_exchange: Exchange | None = None,
+        candidate_statuses: Sequence[CandidateStatus] | None = None,
+        sort: str = "priority",
+        direction: str = "desc",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[StrategyRoute, ...]:
+        where, params = _candidate_route_where(
+            base_asset=base_asset,
+            spot_exchange=spot_exchange,
+            futures_exchange=futures_exchange,
+            candidate_statuses=candidate_statuses,
+        )
+        params.append(limit)
+        limit_param = len(params)
+        params.append(offset)
+        offset_param = len(params)
+        rows = await self._db.fetch(
+            f"""
+            SELECT sr.symbol_id,
+                   sr.id,
+                   s.base_asset,
+                   COALESCE(s.quote_asset, 'USDT') AS quote_asset,
+                   se.code AS spot_exchange,
+                   spot.exchange_symbol AS spot_symbol,
+                   spot.id AS spot_instrument_id,
+                   fe.code AS futures_exchange,
+                   fut.exchange_symbol AS futures_symbol,
+                   fut.id AS futures_instrument_id,
+                   sr.execution_broker,
+                   sr.route_status,
+                   sr.route_eligible
+            FROM strategy_routes sr
+            JOIN funding_candidates fc ON fc.symbol_id = sr.symbol_id
+            JOIN symbols s ON s.id = sr.symbol_id
+            JOIN exchange_instruments spot ON spot.id = sr.spot_instrument_id
+            JOIN exchanges se ON se.id = spot.exchange_id
+            JOIN exchange_instruments fut ON fut.id = sr.futures_instrument_id
+            JOIN exchanges fe ON fe.id = fut.exchange_id
+            LEFT JOIN route_market_snapshots rms ON rms.route_id = sr.id
+            {where}
+            ORDER BY {_candidate_route_order(sort, direction)}
+            LIMIT ${limit_param}
+            OFFSET ${offset_param}
+            """,
+            *params,
+        )
+        return tuple(_route_from_row(row) for row in rows)
+
+    async def count_candidate_routes(
+        self,
+        *,
+        base_asset: str | None = None,
+        spot_exchange: Exchange | None = None,
+        futures_exchange: Exchange | None = None,
+        candidate_statuses: Sequence[CandidateStatus] | None = None,
+    ) -> int:
+        where, params = _candidate_route_where(
+            base_asset=base_asset,
+            spot_exchange=spot_exchange,
+            futures_exchange=futures_exchange,
+            candidate_statuses=candidate_statuses,
+        )
+        value = await self._db.fetchval(
+            f"""
+            SELECT COUNT(*)::int
+            FROM strategy_routes sr
+            JOIN funding_candidates fc ON fc.symbol_id = sr.symbol_id
+            JOIN symbols s ON s.id = sr.symbol_id
+            JOIN exchange_instruments spot ON spot.id = sr.spot_instrument_id
+            JOIN exchanges se ON se.id = spot.exchange_id
+            JOIN exchange_instruments fut ON fut.id = sr.futures_instrument_id
+            JOIN exchanges fe ON fe.id = fut.exchange_id
+            {where}
+            """,
+            *params,
+        )
+        return _int(value or 0)
+
+    async def list_routes_for_opportunity_inputs(
+        self,
+        *,
+        symbol_ids: Sequence[int],
+        futures_instrument_ids: Sequence[int],
+    ) -> tuple[StrategyRoute, ...]:
+        normalized_symbols = sorted({int(item) for item in symbol_ids})
+        normalized_futures = sorted({int(item) for item in futures_instrument_ids})
+        if not normalized_symbols or not normalized_futures:
+            return ()
+        rows = await self._db.fetch(
+            """
+            SELECT sr.symbol_id,
+                   sr.id,
+                   s.base_asset,
+                   COALESCE(s.quote_asset, 'USDT') AS quote_asset,
+                   se.code AS spot_exchange,
+                   spot.exchange_symbol AS spot_symbol,
+                   spot.id AS spot_instrument_id,
+                   fe.code AS futures_exchange,
+                   fut.exchange_symbol AS futures_symbol,
+                   fut.id AS futures_instrument_id,
+                   sr.execution_broker,
+                   sr.route_status,
+                   sr.route_eligible
+            FROM strategy_routes sr
+            JOIN symbols s ON s.id = sr.symbol_id
+            JOIN exchange_instruments spot ON spot.id = sr.spot_instrument_id
+            JOIN exchanges se ON se.id = spot.exchange_id
+            JOIN exchange_instruments fut ON fut.id = sr.futures_instrument_id
+            JOIN exchanges fe ON fe.id = fut.exchange_id
+            WHERE sr.symbol_id = ANY($1::bigint[])
+              AND sr.futures_instrument_id = ANY($2::bigint[])
+              AND sr.route_eligible = TRUE
+              AND sr.route_status = 'ACTIVE'
+            ORDER BY s.base_asset, fe.code, se.code
+            """,
+            normalized_symbols,
+            normalized_futures,
+        )
+        return tuple(_route_from_row(row) for row in rows)
+
     async def get_route(self, route_id: int) -> StrategyRoute | None:
         rows = await self._db.fetch(
             """
@@ -561,19 +693,23 @@ class FeeScheduleRepository:
             ORDER BY e.code, fs.market_type
             """
         )
-        return tuple(
-            FeeSchedule(
-                execution_broker=ExecutionBroker(str(row["execution_broker"])),
-                exchange=Exchange(str(row["exchange_code"])),
-                market_type=MarketType(str(row["market_type"])),
-                maker_base_fee=_decimal(row["maker_base_fee"]),
-                taker_base_fee=_decimal(row["taker_base_fee"]),
-                discount_rate=_decimal(row["discount_rate"]),
-                rebate_rate=_decimal_or_none(row["rebate_rate"]),
-                fee_review_required=bool(row["fee_review_required"]),
+        schedules: list[FeeSchedule] = []
+        for row in rows:
+            discount_rate = _decimal(row["discount_rate"])
+            schedules.append(
+                FeeSchedule(
+                    execution_broker=ExecutionBroker(str(row["execution_broker"])),
+                    exchange=Exchange(str(row["exchange_code"])),
+                    market_type=MarketType(str(row["market_type"])),
+                    maker_base_fee=_decimal(row["maker_base_fee"]),
+                    taker_base_fee=_decimal(row["taker_base_fee"]),
+                    discount_rate=discount_rate,
+                    rebate_rate=_decimal_or_none(row["rebate_rate"]),
+                    fee_review_required=bool(row["fee_review_required"])
+                    or discount_rate != Decimal("0"),
+                )
             )
-            for row in rows
-        )
+        return tuple(schedules)
 
     async def update_schedule(self, schedule: FeeSchedule) -> None:
         await self._db.execute(
@@ -644,6 +780,41 @@ class CapitalAllocationRepository:
             for row in rows
         )
 
+    async def update_allocation(self, allocation: ExchangeCapitalAllocation) -> None:
+        await self._db.execute(
+            """
+            INSERT INTO exchange_capital_allocations (
+                exchange_id,
+                available_capital_usdt,
+                spot_budget_limit,
+                futures_margin_budget_limit,
+                reserve_usdt,
+                futures_leverage,
+                enabled,
+                updated_at
+            )
+            SELECT e.id, $2, $3, $4, $5, $6, $7, NOW()
+            FROM exchanges e
+            WHERE e.code = $1
+            ON CONFLICT (exchange_id)
+            DO UPDATE SET
+                available_capital_usdt = EXCLUDED.available_capital_usdt,
+                spot_budget_limit = EXCLUDED.spot_budget_limit,
+                futures_margin_budget_limit = EXCLUDED.futures_margin_budget_limit,
+                reserve_usdt = EXCLUDED.reserve_usdt,
+                futures_leverage = EXCLUDED.futures_leverage,
+                enabled = EXCLUDED.enabled,
+                updated_at = NOW()
+            """,
+            allocation.exchange.value,
+            allocation.available_capital_usdt,
+            allocation.spot_budget_limit,
+            allocation.futures_margin_budget_limit,
+            allocation.reserve_usdt,
+            allocation.futures_leverage,
+            allocation.enabled,
+        )
+
 
 def _exchange_values(exchanges: Sequence[Exchange] | None) -> list[str] | None:
     if not exchanges:
@@ -677,6 +848,72 @@ def _instrument_from_row(row: Mapping[str, object]) -> ExchangeInstrumentRecord:
         quantity_step_size=_decimal_or_none(row["quantity_step_size"]),
         minimum_quantity=_decimal_or_none(row["minimum_quantity"]),
         minimum_notional=_decimal_or_none(row["minimum_notional"]),
+    )
+
+
+def _candidate_route_where(
+    *,
+    base_asset: str | None,
+    spot_exchange: Exchange | None,
+    futures_exchange: Exchange | None,
+    candidate_statuses: Sequence[CandidateStatus] | None,
+) -> tuple[str, list[object]]:
+    statuses = candidate_statuses or (
+        CandidateStatus.FUNDING_ELIGIBLE,
+        CandidateStatus.READY_FOR_ANALYSIS,
+    )
+    clauses = [
+        "sr.route_eligible = TRUE",
+        "sr.route_status = 'ACTIVE'",
+    ]
+    params: list[object] = []
+    params.append([status.value for status in statuses])
+    clauses.append(f"fc.status = ANY(${len(params)}::text[])")
+    if base_asset:
+        params.append(base_asset.upper())
+        clauses.append(f"s.base_asset = ${len(params)}")
+    if spot_exchange is not None:
+        params.append(spot_exchange.value)
+        clauses.append(f"se.code = ${len(params)}")
+    if futures_exchange is not None:
+        params.append(futures_exchange.value)
+        clauses.append(f"fe.code = ${len(params)}")
+    return f"WHERE {' AND '.join(clauses)}", params
+
+
+def _candidate_route_order(sort: str, direction: str) -> str:
+    order_direction = "ASC" if direction.lower() == "asc" else "DESC"
+    market_quality_order = (
+        "CASE rms.data_quality "
+        "WHEN 'GOOD' THEN 0 "
+        "WHEN 'PARTIAL' THEN 1 "
+        "WHEN 'STALE' THEN 2 "
+        "ELSE 3 END"
+    )
+    if sort == "symbol":
+        return f"s.base_asset {order_direction}, se.code ASC, fe.code ASC"
+    if sort == "funding":
+        return (
+            f"fc.current_funding_rate {order_direction} NULLS LAST, "
+            "fc.funding_score DESC NULLS LAST, s.base_asset ASC"
+        )
+    if sort == "score":
+        return (
+            f"fc.funding_score {order_direction} NULLS LAST, "
+            f"{market_quality_order} ASC, s.base_asset ASC"
+        )
+    if sort == "basis":
+        return (
+            f"rms.entry_basis_rate {order_direction} NULLS LAST, "
+            "fc.funding_score DESC NULLS LAST, s.base_asset ASC"
+        )
+    if sort == "market":
+        return f"{market_quality_order} ASC, fc.funding_score DESC NULLS LAST, s.base_asset ASC"
+    return (
+        "fc.funding_score DESC NULLS LAST, "
+        f"{market_quality_order} ASC, "
+        "ABS(rms.entry_basis_rate) ASC NULLS LAST, "
+        "s.base_asset ASC, se.code ASC, fe.code ASC"
     )
 
 

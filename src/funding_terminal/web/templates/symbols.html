@@ -13,7 +13,6 @@
           hx-post="/symbols/refresh-candidates" hx-target="#symbols-table" hx-swap="outerHTML">
       <button class="button" type="submit">Обновить кандидатов</button>
     </form>
-    <a class="button secondary" href="/import">Ручной импорт</a>
   </div>
 </header>
 
@@ -49,9 +48,9 @@
         hx-push-url="true" class="filters">
     <input name="search" placeholder="Поиск базового актива" value="{{ search }}">
     <select name="filter">
-      {% for item in ["eligible", "ready", "rejected", "all"] %}
+      {% for item in ["eligible", "ready", "all"] %}
         <option value="{{ item }}" {% if filter_name == item %}selected{% endif %}>
-          {% if item == "eligible" %}Подходящие по фандингу{% elif item == "ready" %}Готово к анализу{% elif item == "rejected" %}Отклоненные{% else %}Все{% endif %}
+          {% if item == "eligible" %}Подходящие по фандингу{% elif item == "ready" %}Готово к анализу{% else %}Все активные{% endif %}
         </option>
       {% endfor %}
     </select>
@@ -67,6 +66,11 @@
       <option value="asc" {% if direction == "asc" %}selected{% endif %}>По возрастанию</option>
     </select>
     <button class="button secondary" type="submit">Применить</button>
+    {% if filter_name == "rejected" %}
+      <a class="button secondary" href="/symbols">Скрыть отклонённые</a>
+    {% else %}
+      <a class="button secondary" href="/symbols?show_rejected=1">Показать отклонённые</a>
+    {% endif %}
   </form>
 </section>
 

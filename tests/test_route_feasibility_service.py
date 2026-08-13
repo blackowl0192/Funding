@@ -88,6 +88,62 @@ def test_available_route_with_configured_inputs_is_ready_for_analysis() -> None:
     assert status == PlanningFeasibilityStatus.READY_FOR_ANALYSIS
 
 
+def test_cross_exchange_uses_only_route_leg_capital_and_fees() -> None:
+    status = planning_feasibility_status(
+        _route(),
+        fee_schedules=(
+            _fee(Exchange.BINANCE, MarketType.SPOT),
+            _fee(Exchange.BYBIT, MarketType.PERPETUAL),
+        ),
+        allocations=(
+            _allocation(
+                Exchange.BINANCE,
+                spot_limit=Decimal("2000"),
+                futures_limit=Decimal("0"),
+            ),
+            _allocation(
+                Exchange.BYBIT,
+                spot_limit=Decimal("0"),
+                futures_limit=Decimal("1000"),
+            ),
+        ),
+        market=_market(),
+    )
+
+    assert status == PlanningFeasibilityStatus.READY_FOR_ANALYSIS
+
+
+def test_missing_unused_fee_does_not_block_cross_exchange_route() -> None:
+    status = planning_feasibility_status(
+        _route(),
+        fee_schedules=(
+            _fee(Exchange.BINANCE, MarketType.SPOT),
+            _fee(Exchange.BYBIT, MarketType.PERPETUAL),
+        ),
+        allocations=(
+            _allocation(Exchange.BINANCE, spot_limit=Decimal("2000")),
+            _allocation(Exchange.BYBIT, futures_limit=Decimal("1000")),
+        ),
+        market=_market(),
+    )
+
+    assert status == PlanningFeasibilityStatus.READY_FOR_ANALYSIS
+
+
+def test_missing_used_leg_fee_blocks_cross_exchange_route() -> None:
+    status = planning_feasibility_status(
+        _route(),
+        fee_schedules=(_fee(Exchange.BINANCE, MarketType.SPOT),),
+        allocations=(
+            _allocation(Exchange.BINANCE, spot_limit=Decimal("2000")),
+            _allocation(Exchange.BYBIT, futures_limit=Decimal("1000")),
+        ),
+        market=_market(),
+    )
+
+    assert status == PlanningFeasibilityStatus.FEE_NOT_CONFIGURED
+
+
 def _route() -> StrategyRoute:
     return StrategyRoute(
         id=1,

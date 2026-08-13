@@ -138,6 +138,40 @@ class StrategyEconomicsService:
             economics=economics,
         )
 
+    async def calculate_from_sizing(
+        self,
+        sizing: HedgeSizingComputation,
+        *,
+        holding_days: Decimal,
+        funding_scenario: FundingScenario = FundingScenario.BASE,
+        basis_scenario: BasisScenario = BasisScenario.UNCHANGED,
+        execution_mode: ExecutionMode = ExecutionMode.TAKER,
+        adverse_basis_change_rate: Decimal | None = None,
+    ) -> StrategyEconomicsComputation:
+        route = sizing.route
+        funding = await self._funding_row(route)
+        economics_input = await self._input(
+            route,
+            sizing,
+            funding,
+            execution_mode,
+            adverse_basis_change_rate
+            if adverse_basis_change_rate is not None
+            else self._settings.adverse_basis_change_rate,
+        )
+        economics = calculate_strategy_economics(
+            economics_input,
+            holding_days=holding_days,
+            funding_scenario=funding_scenario,
+            basis_scenario=basis_scenario,
+        )
+        return StrategyEconomicsComputation(
+            route=route,
+            sizing=sizing,
+            funding=funding,
+            economics=economics,
+        )
+
     async def _funding_row(self, route: StrategyRoute) -> FundingTableRow | None:
         rows = await FundingReportService(
             self._settings_repo,
@@ -281,7 +315,7 @@ class StrategyEconomicsService:
     async def _total_available_capital(self) -> Decimal:
         allocations = await self._capital_allocations.list_allocations()
         return sum(
-            (item.available_capital_usdt for item in allocations if item.enabled),
+            (item.total_capital_usdt for item in allocations if item.enabled),
             Decimal("0"),
         )
 

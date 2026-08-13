@@ -90,6 +90,8 @@
       </tbody>
     </table>
   </div>
+  {% set pagination = observations_pagination %}
+  {% include "partials/pagination.html" %}
 </section>
 
 <section class="metric-grid primary-window">
@@ -107,43 +109,10 @@
     </article>
     <article class="metric">
       <span>Стабильность {{ window }}д</span>
-      <strong>{{ stats.stability_score if stats else "-" }}</strong>
+      <strong>{{ stats.stability_score|score if stats else "-" }}</strong>
       <div class="muted small-value">{{ stats.data_quality|status_ru if stats else "Нет данных" }}</div>
     </article>
   {% endfor %}
-</section>
-
-<section class="panel">
-  <div class="section-header">
-    <h2>Доступность на биржах</h2>
-    <span class="muted">Только USDT spot и USDT perpetual</span>
-  </div>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Актив</th>
-          <th>Binance Spot</th>
-          <th>Binance Perpetual</th>
-          <th>Bybit Spot</th>
-          <th>Bybit Perpetual</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for item in availability %}
-          <tr>
-            <td class="mono">{{ item.base_asset }}</td>
-            <td>{{ item.binance_spot|yes_no_ru }}</td>
-            <td>{{ item.binance_perpetual|yes_no_ru }}</td>
-            <td>{{ item.bybit_spot|yes_no_ru }}</td>
-            <td>{{ item.bybit_perpetual|yes_no_ru }}</td>
-          </tr>
-        {% else %}
-          <tr><td colspan="5" class="empty-state">Доступность инструментов еще не синхронизирована.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
 </section>
 
 <section class="panel">
@@ -228,5 +197,7 @@
       </tbody>
     </table>
   </div>
+  {% set pagination = events_pagination %}
+  {% include "partials/pagination.html" %}
 </section>
 {% endblock %}

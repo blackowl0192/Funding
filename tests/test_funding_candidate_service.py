@@ -281,7 +281,7 @@ def test_percent_inputs_use_percent_units_for_candidate_settings() -> None:
         spot_taker_base_fee_percent="0.1",
         futures_maker_base_fee_percent="0.02",
         futures_taker_base_fee_percent="0.05",
-        fee_discount_percent="45",
+        fee_discount_percent="0",
         candidate_min_mean_funding_rate_percent="0.03",
         candidate_min_median_funding_rate_percent="0.02",
         candidate_min_positive_ratio_percent="70",

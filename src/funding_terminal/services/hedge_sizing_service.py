@@ -85,7 +85,6 @@ class HedgeSizingService:
         spot_fee_rate = _effective_fee(context.spot_fee, execution_mode)
         deduction_asset = fee_deduction_asset or self._settings.spot_fee_deduction_asset
         spot_budget_available = _spot_budget_available(
-            route,
             spot_capital,
             spot_budget,
         )
@@ -171,6 +170,8 @@ class HedgeSizingService:
         )
         if spot_fee is None:
             raise FundingTerminalError("Spot fee schedule is unavailable.")
+        if spot_fee.fee_review_required:
+            raise FundingTerminalError("Spot fee schedule is not configured.")
         return _SizingContext(
             spot_instrument=spot_instrument,
             futures_instrument=futures_instrument,
@@ -211,6 +212,7 @@ def format_hedge_sizing_lines(computation: HedgeSizingComputation) -> list[str]:
         f"total_capital_used: {_money(result.total_capital_used)}",
         f"spot_free_capital: {_money(result.spot_free_capital)}",
         f"futures_free_capital: {_money(result.futures_free_capital)}",
+        f"capital_bottleneck: {result.capital_bottleneck.value}",
         f"fully_fillable: {result.fully_fillable}",
     ]
     for warning in result.warnings:
@@ -228,17 +230,11 @@ class _SizingContext:
 
 
 def _spot_budget_available(
-    route: StrategyRoute,
     spot_capital: ExchangeCapitalAllocation,
     manual_budget: Decimal | None,
 ) -> Decimal:
     requested = manual_budget if manual_budget is not None else spot_capital.spot_budget_limit
-    venue_capacity = (
-        max(spot_capital.available_capital_usdt - spot_capital.reserve_usdt, Decimal("0"))
-        if route.spot_exchange == route.futures_exchange
-        else spot_capital.available_capital_usdt
-    )
-    return min(requested, spot_capital.spot_budget_limit, venue_capacity)
+    return min(requested, spot_capital.spot_capital_usdt)
 
 
 def _capital_input(allocation: ExchangeCapitalAllocation) -> CapitalInput:

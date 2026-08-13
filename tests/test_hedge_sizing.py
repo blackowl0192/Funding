@@ -3,6 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from funding_terminal.domain.enums import (
+    CapitalBottleneck,
     Exchange,
     ExecutionMode,
     ExecutionSide,
@@ -137,7 +138,7 @@ def test_cross_exchange_does_not_use_spot_venue_capital_for_futures_margin() -> 
     assert result.status == HedgeSizingStatus.LIMITED_BY_FUTURES_MARGIN
 
 
-def test_same_exchange_does_not_double_spend_available_capital() -> None:
+def test_same_exchange_uses_independent_spot_and_futures_wallets() -> None:
     result = calculate_max_feasible_hedge(
         _sizing_input(
             spot_exchange=Exchange.BINANCE,
@@ -154,8 +155,11 @@ def test_same_exchange_does_not_double_spend_available_capital() -> None:
         )
     )
 
-    assert result.status == HedgeSizingStatus.LIMITED_BY_FUTURES_MARGIN
-    assert result.suggested_spot_trade_quote_budget is not None
+    assert result.status == HedgeSizingStatus.FEASIBLE
+    assert result.spot_quote_used == Decimal("3000")
+    assert result.futures_margin_required == Decimal("1500")
+    assert result.total_capital_used == Decimal("4500")
+    assert result.capital_bottleneck == CapitalBottleneck.FUTURES_MARGIN
 
 
 def test_min_quantity_or_notional_marks_infeasible() -> None:

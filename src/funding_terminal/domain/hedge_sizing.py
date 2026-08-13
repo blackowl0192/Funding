@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from funding_terminal.domain.enums import (
+    CapitalBottleneck,
     Exchange,
     ExecutionMode,
     FeeDeductionAsset,
@@ -81,6 +82,7 @@ class HedgeSizingResult:
     futures_free_capital: Decimal
     fully_fillable: bool
     status: HedgeSizingStatus
+    capital_bottleneck: CapitalBottleneck
     warnings: tuple[str, ...]
     suggested_spot_trade_quote_budget: Decimal | None = None
 
@@ -206,17 +208,19 @@ def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingR
         status = HedgeSizingStatus.HEDGE_MISMATCH_TOO_HIGH
         warnings.append("Hedge mismatch is above configured tolerance.")
 
-    same_exchange = sizing_input.spot_exchange == sizing_input.futures_exchange
-    total_capital_used = (
-        capital_used_spot + futures_margin_required
-        if same_exchange
-        else capital_used_spot + futures_margin_required
-    )
+    total_capital_used = capital_used_spot + futures_margin_required
     spot_free_capital = _free_spot_capital(sizing_input, capital_used_spot)
     futures_free_capital = _free_futures_capital(
         sizing_input,
         capital_used_spot,
         futures_margin_required,
+    )
+    capital_bottleneck = _capital_bottleneck_for_result(
+        status,
+        spot_budget_available=sizing_input.spot_budget_available,
+        capital_used_spot=capital_used_spot,
+        futures_margin_available=futures_margin_available,
+        futures_margin_remaining=futures_margin_remaining,
     )
     fully_fillable = (
         sizing_input.spot_execution.fully_fillable
@@ -256,6 +260,7 @@ def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingR
         futures_free_capital=futures_free_capital,
         fully_fillable=fully_fillable,
         status=status,
+        capital_bottleneck=capital_bottleneck,
         warnings=tuple(warnings),
     )
 
@@ -338,38 +343,15 @@ def _futures_margin_available(
     sizing_input: HedgeSizingInput,
     capital_used_spot: Decimal,
 ) -> Decimal:
-    if sizing_input.spot_exchange == sizing_input.futures_exchange:
-        remaining_after_spot_and_reserve = (
-            sizing_input.spot_capital.available_capital_usdt
-            - sizing_input.spot_capital.reserve_usdt
-            - capital_used_spot
-        )
-        return min(
-            sizing_input.futures_capital.futures_margin_budget_limit,
-            max(remaining_after_spot_and_reserve, ZERO),
-        )
-    return min(
-        sizing_input.futures_capital.futures_margin_budget_limit,
-        max(
-            sizing_input.futures_capital.available_capital_usdt
-            - sizing_input.futures_capital.reserve_usdt,
-            ZERO,
-        ),
-    )
+    _ = capital_used_spot
+    return max(sizing_input.futures_capital.futures_margin_budget_limit, ZERO)
 
 
 def _free_spot_capital(
     sizing_input: HedgeSizingInput,
     capital_used_spot: Decimal,
 ) -> Decimal:
-    if sizing_input.spot_exchange == sizing_input.futures_exchange:
-        return max(
-            sizing_input.spot_capital.available_capital_usdt
-            - sizing_input.spot_capital.reserve_usdt
-            - capital_used_spot,
-            ZERO,
-        )
-    return max(sizing_input.spot_capital.available_capital_usdt - capital_used_spot, ZERO)
+    return max(sizing_input.spot_capital.spot_budget_limit - capital_used_spot, ZERO)
 
 
 def _free_futures_capital(
@@ -377,20 +359,45 @@ def _free_futures_capital(
     capital_used_spot: Decimal,
     futures_margin_required: Decimal,
 ) -> Decimal:
-    if sizing_input.spot_exchange == sizing_input.futures_exchange:
-        return max(
-            sizing_input.spot_capital.available_capital_usdt
-            - sizing_input.spot_capital.reserve_usdt
-            - capital_used_spot
-            - futures_margin_required,
-            ZERO,
-        )
+    _ = capital_used_spot
     return max(
-        sizing_input.futures_capital.available_capital_usdt
-        - sizing_input.futures_capital.reserve_usdt
-        - futures_margin_required,
+        sizing_input.futures_capital.futures_margin_budget_limit - futures_margin_required,
         ZERO,
     )
+
+
+def _capital_bottleneck_for_result(
+    status: HedgeSizingStatus,
+    *,
+    spot_budget_available: Decimal,
+    capital_used_spot: Decimal,
+    futures_margin_available: Decimal,
+    futures_margin_remaining: Decimal,
+) -> CapitalBottleneck:
+    if status == HedgeSizingStatus.FEASIBLE:
+        if futures_margin_available > ZERO and futures_margin_remaining <= ZERO:
+            return CapitalBottleneck.FUTURES_MARGIN
+        if spot_budget_available > ZERO and capital_used_spot >= spot_budget_available:
+            return CapitalBottleneck.SPOT_CAPITAL
+        return CapitalBottleneck.NONE
+    return _capital_bottleneck_for_status(status)
+
+
+def _capital_bottleneck_for_status(status: HedgeSizingStatus) -> CapitalBottleneck:
+    if status == HedgeSizingStatus.LIMITED_BY_SPOT_CAPITAL:
+        return CapitalBottleneck.SPOT_CAPITAL
+    if status == HedgeSizingStatus.LIMITED_BY_FUTURES_MARGIN:
+        return CapitalBottleneck.FUTURES_MARGIN
+    if status in {
+        HedgeSizingStatus.LIMITED_BY_SPOT_LIQUIDITY,
+        HedgeSizingStatus.LIMITED_BY_FUTURES_LIQUIDITY,
+        HedgeSizingStatus.BELOW_MIN_NOTIONAL,
+        HedgeSizingStatus.HEDGE_MISMATCH_TOO_HIGH,
+        HedgeSizingStatus.INVALID_MARKET_DATA,
+        HedgeSizingStatus.INSTRUMENT_FILTER_ERROR,
+    }:
+        return CapitalBottleneck.MARKET_INSTRUMENT
+    return CapitalBottleneck.NONE
 
 
 def _reduced_budget(current_budget: Decimal, ratio: Decimal) -> Decimal:
@@ -434,16 +441,16 @@ def _empty_result(
         capital_used_futures=ZERO,
         total_capital_used=spot_quote_used,
         spot_free_capital=max(
-            sizing_input.spot_capital.available_capital_usdt - spot_quote_used,
+            sizing_input.spot_capital.spot_budget_limit - spot_quote_used,
             ZERO,
         ),
         futures_free_capital=max(
-            sizing_input.futures_capital.available_capital_usdt
-            - sizing_input.futures_capital.reserve_usdt,
+            sizing_input.futures_capital.futures_margin_budget_limit,
             ZERO,
         ),
         fully_fillable=False,
         status=status,
+        capital_bottleneck=_capital_bottleneck_for_status(status),
         warnings=warnings,
         suggested_spot_trade_quote_budget=suggested_spot_trade_quote_budget,
     )

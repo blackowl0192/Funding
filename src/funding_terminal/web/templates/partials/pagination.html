@@ -1,0 +1,21 @@
+{% if pagination %}
+  <nav class="pagination" aria-label="Пагинация">
+    <div>
+      Показано {{ pagination.start_item }}-{{ pagination.end_item }} из {{ pagination.total_items }}
+      <span class="muted">по {{ pagination.page_size }} на страницу</span>
+    </div>
+    <div class="pagination-actions">
+      {% if pagination.has_previous %}
+        <a class="button secondary" href="{{ pagination.previous_url }}">← Назад</a>
+      {% else %}
+        <span class="button secondary disabled-link">← Назад</span>
+      {% endif %}
+      <span>Страница {{ pagination.page }} из {{ pagination.total_pages }}</span>
+      {% if pagination.has_next %}
+        <a class="button secondary" href="{{ pagination.next_url }}">Вперёд →</a>
+      {% else %}
+        <span class="button secondary disabled-link">Вперёд →</span>
+      {% endif %}
+    </div>
+  </nav>
+{% endif %}

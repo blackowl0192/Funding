@@ -10,18 +10,40 @@ from fastapi.testclient import TestClient
 
 from funding_terminal.config import Settings
 from funding_terminal.domain.enums import ExecutionMode, MappingStatus
+from funding_terminal.web.formatting import (
+    format_days_display,
+    format_decimal_display,
+    format_percent_display,
+    format_score,
+    format_usdt_display,
+)
 from funding_terminal.web.routes import router
 
 
 class FakeDb:
-    def __init__(self) -> None:
+    def __init__(self, *, candidate_count: int = 2) -> None:
         self.market_quotes = {}
         self.route_market_snapshots = {}
+        self.candidate_count = candidate_count
 
     async def health_check(self) -> bool:
         return True
 
     async def fetchrow(self, query: str, *args: object):
+        if "FROM route_opportunities" in query:
+            return _opportunity_row()
+        if "FROM opportunity_refresh_runs" in query:
+            return _opportunity_run_row()
+        if "FROM funding_settlement_observations" in query:
+            return {
+                "pending_promised": 0,
+                "captured_promised": 1,
+                "missed_promised": 0,
+                "pending_realized": 0,
+                "confirmed_realized": 1,
+                "last_observation": datetime.now(UTC),
+                "next_due_settlement": None,
+            }
         if "FROM trading_settings" in query:
             return {
                 "total_capital": Decimal("4000"),
@@ -111,11 +133,22 @@ class FakeDb:
         return None
 
     async def fetchval(self, query: str, *args: object):
+        if "FROM route_opportunities" in query and "COUNT" in query:
+            return 1
+        if "FROM funding_candidates" in query and "COUNT" in query:
+            return len(self._filtered_candidate_rows(args))
         if "COUNT(*)" in query:
             return 1
         return None
 
     async def fetch(self, query: str, *args: object):
+        if "FROM route_opportunities" in query:
+            rows = [_opportunity_row()]
+            int_args = [int(arg) for arg in args if isinstance(arg, int)]
+            if len(int_args) >= 2:
+                limit, offset = int_args[-2], int_args[-1]
+                rows = rows[offset : offset + limit]
+            return rows
         if "BOOL_OR" in query:
             return [
                 {
@@ -163,65 +196,61 @@ class FakeDb:
                 }
             ]
         if "FROM funding_candidates" in query:
-            rows = [
+            if "base_asset = ANY" in query:
+                assets = next((arg for arg in args if isinstance(arg, list)), [])
+                rows = [
+                    row
+                    for row in self._candidate_rows()
+                    if str(row["base_asset"]) in set(assets)
+                ]
+            else:
+                rows = self._filtered_candidate_rows(args)
+            int_args = [int(arg) for arg in args if isinstance(arg, int)]
+            if len(int_args) >= 2:
+                limit, offset = int_args[-2], int_args[-1]
+                rows = rows[offset : offset + limit]
+            return rows
+        if "FROM funding_current c" in query:
+            return [
                 {
                     "symbol_id": 1,
-                    "base_asset": "BTC",
-                    "best_futures_instrument_id": 21,
-                    "best_futures_exchange": "BYBIT",
-                    "best_futures_symbol": "BTCUSDT",
-                    "status": "READY_FOR_ANALYSIS",
-                    "rejection_reason": None,
-                    "reliability": "HIGH",
-                    "funding_score": Decimal("91.50"),
-                    "stability_component": Decimal("95"),
-                    "positive_ratio_component": Decimal("100"),
-                    "funding_strength_component": Decimal("80"),
-                    "trend_component": Decimal("70"),
-                    "current_funding_rate": Decimal("0.0001"),
-                    "mean_funding_rate": Decimal("0.0001"),
-                    "median_funding_rate": Decimal("0.0001"),
-                    "positive_ratio": Decimal("1"),
-                    "stability_score": Decimal("95"),
-                    "trend": "STABLE",
-                    "funding_event_count": 42,
-                    "available_routes_count": 2,
-                    "analysis_ready_routes_count": 1,
-                    "evaluated_at": datetime.now(UTC),
-                },
-                {
-                    "symbol_id": 2,
-                    "base_asset": "ETH",
-                    "best_futures_instrument_id": None,
-                    "best_futures_exchange": None,
-                    "best_futures_symbol": None,
-                    "status": "REJECTED",
-                    "rejection_reason": "NO_AVAILABLE_ROUTE",
-                    "reliability": "LOW",
-                    "funding_score": Decimal("0"),
-                    "stability_component": Decimal("0"),
-                    "positive_ratio_component": Decimal("0"),
-                    "funding_strength_component": Decimal("0"),
-                    "trend_component": Decimal("0"),
-                    "current_funding_rate": None,
-                    "mean_funding_rate": None,
-                    "median_funding_rate": None,
-                    "positive_ratio": None,
-                    "stability_score": None,
-                    "trend": None,
-                    "funding_event_count": 0,
-                    "available_routes_count": 0,
-                    "analysis_ready_routes_count": 0,
-                    "evaluated_at": datetime.now(UTC),
-                },
+                    "futures_symbol": "BTCUSDT",
+                    "mark_price": Decimal("65000"),
+                    "index_price": Decimal("64990"),
+                    "last_funding_rate": Decimal("0.0001"),
+                    "next_funding_time": datetime.now(UTC),
+                    "interest_rate": Decimal("0.0001"),
+                    "funding_interval_hours": Decimal("8"),
+                    "updated_at": datetime.now(UTC),
+                    "exchange_id": 2,
+                    "futures_instrument_id": 21,
+                    "exchange_code": "BYBIT",
+                }
             ]
-            if "WHERE status IN" in query:
-                return rows[:1]
-            return rows
         if "FROM exchange_fee_schedules fs" in query:
             return [
                 {
                     "exchange_code": "BINANCE",
+                    "execution_broker": "TIGER",
+                    "market_type": "SPOT",
+                    "maker_base_fee": Decimal("0.00055"),
+                    "taker_base_fee": Decimal("0.001"),
+                    "discount_rate": Decimal("0"),
+                    "rebate_rate": None,
+                    "fee_review_required": False,
+                },
+                {
+                    "exchange_code": "BINANCE",
+                    "execution_broker": "TIGER",
+                    "market_type": "PERPETUAL",
+                    "maker_base_fee": Decimal("0.0002"),
+                    "taker_base_fee": Decimal("0.0005"),
+                    "discount_rate": Decimal("0"),
+                    "rebate_rate": None,
+                    "fee_review_required": False,
+                },
+                {
+                    "exchange_code": "BYBIT",
                     "execution_broker": "TIGER",
                     "market_type": "SPOT",
                     "maker_base_fee": Decimal("0.001"),
@@ -498,6 +527,106 @@ class FakeDb:
             ]
         return []
 
+    def _filtered_candidate_rows(self, args: tuple[object, ...]) -> list[dict[str, object]]:
+        rows = self._candidate_rows()
+        status_filter = next((arg for arg in args if isinstance(arg, list)), None)
+        if status_filter:
+            rows = [row for row in rows if row["status"] in status_filter]
+        search_filter = next(
+            (
+                str(arg).strip("%").upper()
+                for arg in args
+                if isinstance(arg, str) and arg.startswith("%") and arg.endswith("%")
+            ),
+            "",
+        )
+        if search_filter:
+            rows = [row for row in rows if search_filter in str(row["base_asset"])]
+        return rows
+
+    def _candidate_rows(self) -> list[dict[str, object]]:
+        if self.candidate_count > 2:
+            return [
+                {
+                    "symbol_id": index,
+                    "base_asset": f"ASSET{index:03d}",
+                    "best_futures_instrument_id": 21,
+                    "best_futures_exchange": "BYBIT",
+                    "best_futures_symbol": f"ASSET{index:03d}USDT",
+                    "status": "READY_FOR_ANALYSIS",
+                    "rejection_reason": None,
+                    "reliability": "HIGH",
+                    "funding_score": Decimal("91.50") - Decimal(index) / Decimal("1000"),
+                    "stability_component": Decimal("95"),
+                    "positive_ratio_component": Decimal("100"),
+                    "funding_strength_component": Decimal("80"),
+                    "trend_component": Decimal("70"),
+                    "current_funding_rate": Decimal("0.0001"),
+                    "mean_funding_rate": Decimal("0.0001"),
+                    "median_funding_rate": Decimal("0.0001"),
+                    "positive_ratio": Decimal("1"),
+                    "stability_score": Decimal("95"),
+                    "trend": "STABLE",
+                    "funding_event_count": 42,
+                    "available_routes_count": 2,
+                    "analysis_ready_routes_count": 1,
+                    "evaluated_at": datetime.now(UTC),
+                }
+                for index in range(1, self.candidate_count + 1)
+            ]
+        return [
+            {
+                "symbol_id": 1,
+                "base_asset": "BTC",
+                "best_futures_instrument_id": 21,
+                "best_futures_exchange": "BYBIT",
+                "best_futures_symbol": "BTCUSDT",
+                "status": "READY_FOR_ANALYSIS",
+                "rejection_reason": None,
+                "reliability": "HIGH",
+                "funding_score": Decimal("91.50"),
+                "stability_component": Decimal("95"),
+                "positive_ratio_component": Decimal("100"),
+                "funding_strength_component": Decimal("80"),
+                "trend_component": Decimal("70"),
+                "current_funding_rate": Decimal("0.0001"),
+                "mean_funding_rate": Decimal("0.0001"),
+                "median_funding_rate": Decimal("0.0001"),
+                "positive_ratio": Decimal("1"),
+                "stability_score": Decimal("95"),
+                "trend": "STABLE",
+                "funding_event_count": 42,
+                "available_routes_count": 2,
+                "analysis_ready_routes_count": 1,
+                "evaluated_at": datetime.now(UTC),
+            },
+            {
+                "symbol_id": 2,
+                "base_asset": "ETH",
+                "best_futures_instrument_id": None,
+                "best_futures_exchange": None,
+                "best_futures_symbol": None,
+                "status": "REJECTED",
+                "rejection_reason": "NO_AVAILABLE_ROUTE",
+                "reliability": "LOW",
+                "funding_score": Decimal("0"),
+                "stability_component": Decimal("0"),
+                "positive_ratio_component": Decimal("0"),
+                "funding_strength_component": Decimal("0"),
+                "trend_component": Decimal("0"),
+                "current_funding_rate": None,
+                "mean_funding_rate": None,
+                "median_funding_rate": None,
+                "positive_ratio": None,
+                "stability_score": None,
+                "trend": None,
+                "funding_event_count": 0,
+                "available_routes_count": 0,
+                "analysis_ready_routes_count": 0,
+                "evaluated_at": datetime.now(UTC),
+            },
+        ]
+
     async def execute(self, query: str, *args: object) -> str:
         return "OK"
 
@@ -531,6 +660,63 @@ class FakeDb:
                     "futures_quote_age_seconds": row[11],
                 }
         return None
+
+
+def _opportunity_row() -> dict[str, object]:
+    return {
+        "route_id": 1,
+        "asset": "BTC",
+        "spot_exchange": "BINANCE",
+        "futures_exchange": "BYBIT",
+        "funding_score": Decimal("91.5"),
+        "funding_reliability": "HIGH",
+        "current_funding": Decimal("0.0001"),
+        "mean_14d": Decimal("0.0001"),
+        "spot_vwap": Decimal("65000"),
+        "futures_vwap": Decimal("65010"),
+        "executable_basis": Decimal("0.000153846153846154"),
+        "spot_slippage": Decimal("0"),
+        "futures_slippage": Decimal("0"),
+        "hedge_status": "FEASIBLE",
+        "hedge_mismatch": Decimal("0"),
+        "spot_capital_used": Decimal("2000"),
+        "futures_margin_used": Decimal("1000"),
+        "futures_notional": Decimal("2000"),
+        "expected_funding": Decimal("4.2"),
+        "total_fees": Decimal("3"),
+        "expected_net_result": Decimal("1.2"),
+        "return_on_used_capital": Decimal("0.0004"),
+        "break_even_days": Decimal("5.5"),
+        "opportunity_score": Decimal("72.25"),
+        "opportunity_status": "GOOD",
+        "reason_codes": [],
+        "net_component": Decimal("2"),
+        "funding_component": Decimal("91.5"),
+        "execution_component": Decimal("99.2"),
+        "liquidity_component": Decimal("100"),
+        "hedge_component": Decimal("100"),
+        "evaluated_at": datetime.now(UTC),
+    }
+
+
+def _opportunity_run_row() -> dict[str, object]:
+    return {
+        "id": 1,
+        "status": "COMPLETED",
+        "started_at": datetime.now(UTC),
+        "completed_at": datetime.now(UTC),
+        "candidate_limit": 30,
+        "holding_days": Decimal("7"),
+        "candidates_scanned": 10,
+        "routes_considered": 4,
+        "routes_prefiltered": 1,
+        "routes_analyzed": 3,
+        "opportunities_positive": 1,
+        "opportunities_negative": 0,
+        "unavailable": 1,
+        "error_count": 0,
+        "duration_seconds": Decimal("1.25"),
+    }
 
 
 class FakeBinance:
@@ -616,7 +802,7 @@ class FakeExchangeRegistry:
         return tuple(self.adapters[exchange] for exchange in exchanges)
 
 
-def _client() -> TestClient:
+def _client(db: FakeDb | None = None) -> TestClient:
     app = FastAPI()
     app.mount(
         "/static",
@@ -626,7 +812,7 @@ def _client() -> TestClient:
         name="static",
     )
     app.state.settings = Settings(database_url="postgresql://example")
-    app.state.db = FakeDb()
+    app.state.db = db or FakeDb()
     app.state.binance_client = FakeBinance()
     app.state.exchange_registry = FakeExchangeRegistry()
     app.include_router(router)
@@ -638,6 +824,9 @@ def test_dashboard_200() -> None:
     assert response.status_code == 200
     assert "Funding Arbitrage Terminal" in response.text
     assert "Обзор" in response.text
+    assert "Лучшие возможности" in response.text
+    assert "Как пользоваться" in response.text
+    assert "Импорт" not in response.text
     assert "Рћ" not in response.text
 
 
@@ -647,15 +836,29 @@ def test_symbols_200() -> None:
     assert "BTC" in response.text
     assert "Оценка фандинга" in response.text
     assert "Подходящие по фандингу" in response.text
+    assert "Ручной импорт" not in response.text
 
 
 def test_symbols_hide_rejected_by_default_and_can_show_them() -> None:
     default_response = _client().get("/symbols")
-    rejected_response = _client().get("/symbols?filter=rejected")
+    rejected_response = _client().get("/symbols?show_rejected=1")
 
     assert "ETH" not in default_response.text
     assert "ETH" in rejected_response.text
     assert "Нет доступного маршрута" in rejected_response.text
+    assert "Фактическое значение" in rejected_response.text
+
+
+def test_symbols_pagination_uses_page_size_50() -> None:
+    response = _client(FakeDb(candidate_count=333)).get(
+        "/symbols?page=2&sort=score&direction=desc"
+    )
+
+    assert response.status_code == 200
+    assert "Показано 51-100 из 333" in response.text
+    assert "Страница 2 из 7" in response.text
+    assert "sort=score" in response.text
+    assert "direction=desc" in response.text
 
 
 def test_funding_200() -> None:
@@ -665,13 +868,14 @@ def test_funding_200() -> None:
     assert "Средний за 14 дней" in response.text
     assert "Оценка funding rate 30д" in response.text
     assert "История обещанного и фактического фандинга" in response.text
+    assert "Показано 1-1 из 1" in response.text
 
 
 def test_funding_detail_200() -> None:
     response = _client().get("/funding/BTC")
     assert response.status_code == 200
     assert "Текущий funding" in response.text
-    assert "Доступность на биржах" in response.text
+    assert "Доступность на биржах" not in response.text
     assert "Последние расчёты обещанного и фактического фандинга" in response.text
     assert "Реализованные платежи funding" in response.text
 
@@ -679,9 +883,10 @@ def test_funding_detail_200() -> None:
 def test_routes_200() -> None:
     response = _client().get("/routes")
     assert response.status_code == 200
-    assert "Доступные маршруты" in response.text
-    assert "Плановая готовность" in response.text
-    assert "TIGER" in response.text
+    assert "Оценка сделки" in response.text
+    assert "Обновить возможности" in response.text
+    assert "Хорошая" in response.text
+    assert "Матрица доступности" not in response.text
 
 
 def test_route_detail_200() -> None:
@@ -692,6 +897,7 @@ def test_route_detail_200() -> None:
     assert "Экономика сделки" in response.text
     assert "Состояние фандинга" in response.text
     assert "Оценка удержания" in response.text
+    assert "Opportunity Score" in response.text
     assert "Плановая готовность" in response.text
     assert "Наблюдать" in response.text
 
@@ -728,7 +934,7 @@ def test_route_economics_preview_works() -> None:
     )
     assert response.status_code == 200
     assert "Расчет экономики" in response.text
-    assert "Expected net result" in response.text
+    assert "Ожидаемый итог" in response.text
     assert "Доп. результат удержания" in response.text
 
 
@@ -754,34 +960,39 @@ def test_refresh_market_works() -> None:
     assert response.status_code == 303
     refreshed = client.get("/routes")
     assert refreshed.status_code == 200
-    assert "65000" in refreshed.text
+    assert "0.0154%" in refreshed.text
 
 
 def test_settings_200() -> None:
     response = _client().get("/settings")
     assert response.status_code == 200
     assert "Общий капитал" in response.text
-    assert "Свободный резерв" in response.text
-    assert "Макс. hedged notional" in response.text
-    assert "Удержание по funding" in response.text
-    assert "Bybit Spot комиссии" in response.text
+    assert "Комиссии Binance" in response.text
+    assert "Комиссии Bybit" in response.text
+    assert "Введите фактическую комиссию после всех скидок, %" in response.text
+    assert "Удержание и выход" in response.text
+    assert "Скидка" not in response.text
 
 
-def test_settings_saves_budgets() -> None:
+def test_settings_saves_exchange_capital_and_final_fees() -> None:
     response = _client().post(
         "/settings",
         headers={"HX-Request": "true"},
         data={
-            "total_capital": "4000",
-            "spot_budget": "2500",
-            "futures_margin_budget": "1500",
+            "binance_spot_capital": "1500",
+            "binance_futures_capital": "500",
+            "bybit_spot_capital": "1000",
+            "bybit_futures_capital": "1000",
             "futures_leverage": "2",
-            "quote_asset": "USDT",
-            "spot_maker_base_fee": "0.1",
-            "spot_taker_base_fee": "0.1",
-            "futures_maker_base_fee": "0.02",
-            "futures_taker_base_fee": "0.05",
-            "fee_discount": "45",
+            "default_execution_mode": "TAKER",
+            "binance_spot_maker_fee": "0.08",
+            "binance_spot_taker_fee": "0.10",
+            "binance_futures_maker_fee": "0.02",
+            "binance_futures_taker_fee": "0.05",
+            "bybit_spot_maker_fee": "0.10",
+            "bybit_spot_taker_fee": "0.10",
+            "bybit_futures_maker_fee": "0.02",
+            "bybit_futures_taker_fee": "0.055",
             "exit_negative_events_threshold": "3",
             "exit_min_positive_persistence": "50",
             "exit_short_window_events": "3",
@@ -791,25 +1002,30 @@ def test_settings_saves_budgets() -> None:
     )
     assert response.status_code == 200
     assert "Настройки сохранены." in response.text
-    assert "2500" in response.text
-    assert "3000" in response.text
+    assert "1500" in response.text
+    assert "4000" in response.text
+    assert "0.055" in response.text
 
 
-def test_invalid_allocation_shows_error() -> None:
+def test_invalid_capital_shows_error() -> None:
     response = _client().post(
         "/settings",
         headers={"HX-Request": "true"},
         data={
-            "total_capital": "4000",
-            "spot_budget": "3000",
-            "futures_margin_budget": "1500",
+            "binance_spot_capital": "-1",
+            "binance_futures_capital": "500",
+            "bybit_spot_capital": "1000",
+            "bybit_futures_capital": "1000",
             "futures_leverage": "1",
-            "quote_asset": "USDT",
-            "spot_maker_base_fee": "0.1",
-            "spot_taker_base_fee": "0.1",
-            "futures_maker_base_fee": "0.02",
-            "futures_taker_base_fee": "0.05",
-            "fee_discount": "45",
+            "default_execution_mode": "TAKER",
+            "binance_spot_maker_fee": "0.1",
+            "binance_spot_taker_fee": "0.1",
+            "binance_futures_maker_fee": "0.02",
+            "binance_futures_taker_fee": "0.05",
+            "bybit_spot_maker_fee": "0.1",
+            "bybit_spot_taker_fee": "0.1",
+            "bybit_futures_maker_fee": "0.02",
+            "bybit_futures_taker_fee": "0.055",
             "exit_negative_events_threshold": "3",
             "exit_min_positive_persistence": "50",
             "exit_short_window_events": "3",
@@ -818,24 +1034,28 @@ def test_invalid_allocation_shows_error() -> None:
         },
     )
     assert response.status_code == 400
-    assert "cannot exceed Total Capital" in response.text
+    assert "значение не может быть отрицательным" in response.text
 
 
-def test_discount_update_changes_effective_values() -> None:
+def test_settings_saves_configured_fee_without_discount() -> None:
     response = _client().post(
         "/settings",
         headers={"HX-Request": "true"},
         data={
-            "total_capital": "4000",
-            "spot_budget": "2000",
-            "futures_margin_budget": "2000",
+            "binance_spot_capital": "2000",
+            "binance_futures_capital": "1000",
+            "bybit_spot_capital": "0",
+            "bybit_futures_capital": "1000",
             "futures_leverage": "1",
-            "quote_asset": "USDT",
-            "spot_maker_base_fee": "0.1",
-            "spot_taker_base_fee": "0.1",
-            "futures_maker_base_fee": "0.02",
-            "futures_taker_base_fee": "0.05",
-            "fee_discount": "0",
+            "default_execution_mode": "TAKER",
+            "binance_spot_maker_fee": "0.055",
+            "binance_spot_taker_fee": "0.055",
+            "binance_futures_maker_fee": "0.02",
+            "binance_futures_taker_fee": "0.05",
+            "bybit_spot_maker_fee": "0",
+            "bybit_spot_taker_fee": "0",
+            "bybit_futures_maker_fee": "0.02",
+            "bybit_futures_taker_fee": "0.055",
             "exit_negative_events_threshold": "3",
             "exit_min_positive_persistence": "50",
             "exit_short_window_events": "3",
@@ -844,8 +1064,8 @@ def test_discount_update_changes_effective_values() -> None:
         },
     )
     assert response.status_code == 200
-    assert "Effective spot maker %" in response.text
-    assert "0.1%" in response.text
+    assert "Скидка" not in response.text
+    assert "0.055" in response.text
 
 
 def test_health_endpoint() -> None:
@@ -854,13 +1074,20 @@ def test_health_endpoint() -> None:
     assert response.json()["status"] == "ok"
 
 
-def test_invalid_upload_handled() -> None:
-    response = _client().post(
-        "/import",
-        files={"file": ("bad.txt", b"Symbol\nBTC\n", "text/plain")},
-    )
-    assert response.status_code == 400
-    assert "Only CSV and XLSX files are supported." in response.text
+def test_import_route_removed_from_user_workflow() -> None:
+    response = _client().get("/import")
+
+    assert response.status_code == 404
+
+
+def test_display_formatting_helpers() -> None:
+    assert format_decimal_display(Decimal("6.166666666666666666")) == "6.167"
+    assert format_days_display(Decimal("6.16")) == "6 дн."
+    assert format_days_display(Decimal("6.50")) == "6 дн."
+    assert format_days_display(Decimal("6.51")) == "7 дн."
+    assert format_percent_display(Decimal("0.000131")) == "0.0131%"
+    assert format_usdt_display(Decimal("1986.126600")) == "1 986.13 USDT"
+    assert format_score(Decimal("86.650000")) == "86.65"
 
 
 def _instrument_meta(instrument_id: int) -> dict[str, object]:

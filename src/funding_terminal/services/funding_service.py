@@ -471,6 +471,7 @@ class FundingReportService:
         sort: str = "stability",
         direction: str = "desc",
         limit: int = 200,
+        offset: int = 0,
         exchange: Exchange | None = None,
     ) -> tuple[FundingTableRow, ...]:
         settings = await self._settings_repo.get()
@@ -480,8 +481,16 @@ class FundingReportService:
             sort=sort,
             direction=direction,
             limit=limit,
+            offset=offset,
             exchange=exchange,
         )
+
+    async def table_count(
+        self,
+        *,
+        exchange: Exchange | None = None,
+    ) -> int:
+        return await self._statistics_repo.count_table_rows(exchange=exchange)
 
 
 def parse_funding_history_event(

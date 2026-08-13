@@ -9,8 +9,7 @@
     <h1>Funding Arbitrage Terminal</h1>
   </div>
   <div class="header-actions">
-    <a class="button" href="/import">Импорт universe</a>
-    <a class="button secondary" href="/symbols">Монеты</a>
+    <a class="button" href="/symbols">Обновить кандидатов</a>
     <a class="button secondary" href="/funding">Фандинг</a>
     <a class="button secondary" href="/routes">Маршруты</a>
     <a class="button secondary" href="/settings">Настройки</a>
@@ -66,39 +65,39 @@
     <strong>TIGER</strong>
   </article>
   <article class="metric">
-    <span>Подходящие активы</span>
-    <strong class="positive">{{ stats.eligible_symbols }}</strong>
+    <span>Funding-кандидаты</span>
+    <strong class="positive">{{ candidate_summary.funding_eligible }}</strong>
   </article>
   <article class="metric">
-    <span>Включенные активы</span>
-    <strong>{{ stats.enabled_symbols }}</strong>
+    <span>Готово к анализу</span>
+    <strong>{{ candidate_summary.ready_for_analysis }}</strong>
   </article>
   <article class="metric">
-    <span>Отклоненные активы</span>
-    <strong class="negative">{{ stats.rejected_symbols }}</strong>
+    <span>Отклонено</span>
+    <strong class="negative">{{ candidate_summary.rejected }}</strong>
   </article>
   <article class="metric">
     <span>Общий капитал</span>
     <strong>{{ stats.settings.total_capital|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Последний импорт</span>
-    <strong class="small-value">{{ stats.last_import_at or "Никогда" }}</strong>
+    <span>Последнее обновление кандидатов</span>
+    <strong class="small-value">{{ candidate_summary.last_refresh|utc }}</strong>
   </article>
 </section>
 
 <section class="metric-grid">
   <article class="metric">
-    <span>Spot budget</span>
+    <span>Спот капитал</span>
     <strong>{{ stats.settings.spot_budget|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Futures margin budget</span>
+    <span>Фьючерсная маржа</span>
     <strong>{{ stats.settings.futures_margin_budget|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Свободный резерв</span>
-    <strong>{{ stats.settings.free_reserve|decimal }} {{ stats.settings.quote_asset }}</strong>
+    <span>Макс. futures notional</span>
+    <strong>{{ stats.settings.max_futures_notional|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
     <span>Плечо</span>
@@ -109,16 +108,77 @@
     <strong>{{ stats.settings.max_hedged_notional|decimal }} {{ stats.settings.quote_asset }}</strong>
   </article>
   <article class="metric">
-    <span>Скидка на комиссии</span>
-    <strong>{{ stats.settings.fee_discount_rate|percent }}%</strong>
-  </article>
-  <article class="metric">
-    <span>Effective spot taker</span>
+    <span>Spot taker</span>
     <strong>{{ stats.settings.effective_spot_taker_fee|percent }}%</strong>
   </article>
   <article class="metric">
-    <span>Effective futures taker</span>
+    <span>Futures taker</span>
     <strong>{{ stats.settings.effective_futures_taker_fee|percent }}%</strong>
   </article>
+  <article class="metric">
+    <span>Funding Observer</span>
+    <strong>{{ observer_summary.confirmed_realized }} подтверждено</strong>
+    <div class="muted small-value">{{ observer_summary.pending_promised + observer_summary.pending_realized }} ожидает</div>
+  </article>
+  <article class="metric">
+    <span>Promised funding</span>
+    <strong>{{ observer_summary.captured_promised }} captured</strong>
+    <div class="muted small-value">{{ observer_summary.missed_promised }} missed</div>
+  </article>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Лучшие возможности</h2>
+    <span class="muted">Последний сохранённый расчёт Stage 5.2</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Монета</th>
+          <th>Маршрут</th>
+          <th>Оценка</th>
+          <th>Результат</th>
+          <th>Доходность</th>
+          <th>Funding</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in top_opportunities %}
+          <tr>
+            <td class="mono">{{ item.asset }}</td>
+            <td>{{ item.spot_exchange.value }} -> {{ item.futures_exchange.value }}</td>
+            <td class="mono">{{ item.opportunity_score|score }}</td>
+            <td class="mono {% if item.expected_net_result and item.expected_net_result > 0 %}positive{% elif item.expected_net_result and item.expected_net_result < 0 %}negative{% endif %}">
+              {{ item.expected_net_result|money }}
+            </td>
+            <td class="mono">{{ item.return_on_used_capital|rate }}</td>
+            <td class="mono">{{ item.current_funding|rate }}</td>
+          </tr>
+        {% else %}
+          <tr>
+            <td colspan="6" class="empty-state">
+              Возможности ещё не рассчитаны. Нажмите "Обновить возможности" на странице "Маршруты".
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-header">
+    <h2>Как пользоваться</h2>
+    <span class="muted">Ручное исполнение через Tiger</span>
+  </div>
+  <ol class="workflow-list">
+    <li>Настройте капитал и комиссии.</li>
+    <li>Нажмите "Обновить кандидатов" на странице "Монеты".</li>
+    <li>Проверьте подходящие монеты и откройте маршруты.</li>
+    <li>На странице маршрута проверьте стакан, размер позиции и экономику.</li>
+    <li>Если условия подходят, исполняйте сделку вручную через Tiger.</li>
+  </ol>
 </section>
 {% endblock %}

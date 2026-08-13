@@ -5,15 +5,18 @@
 {% block content %}
 <header class="page-header">
   <div>
-    <p class="eyebrow">Основа strategy routes</p>
+    <p class="eyebrow">Route Opportunity Ranking</p>
     <h1>Маршруты</h1>
   </div>
   <div class="header-actions">
+    <form method="post" action="/routes/refresh-opportunities">
+      <button class="button" type="submit">Обновить возможности</button>
+    </form>
     <form method="post" action="/routes/refresh-market">
       <button class="button secondary" type="submit">Обновить market data</button>
     </form>
     <form method="post" action="/routes/refresh">
-      <button class="button" type="submit">Сгенерировать маршруты</button>
+      <button class="button secondary" type="submit">Сгенерировать маршруты</button>
     </form>
   </div>
 </header>
@@ -25,9 +28,42 @@
   <div class="alert error">{{ error }}</div>
 {% endif %}
 
+<section class="summary-strip">
+  <div>
+    <span>Последний refresh</span>
+    <strong>{{ last_opportunity_run.started_at|utc if last_opportunity_run else "Не запускался" }}</strong>
+  </div>
+  <div>
+    <span>Статус</span>
+    <strong>{{ last_opportunity_run.status|status_ru if last_opportunity_run else "-" }}</strong>
+  </div>
+  <div>
+    <span>Кандидатов</span>
+    <strong>{{ last_opportunity_run.candidates_scanned if last_opportunity_run else 0 }}</strong>
+  </div>
+  <div>
+    <span>Маршрутов</span>
+    <strong>{{ last_opportunity_run.routes_considered if last_opportunity_run else 0 }}</strong>
+  </div>
+  <div>
+    <span>Проанализировано</span>
+    <strong>{{ last_opportunity_run.routes_analyzed if last_opportunity_run else 0 }}</strong>
+  </div>
+  <div>
+    <span>Ошибок</span>
+    <strong>{{ last_opportunity_run.error_count if last_opportunity_run else 0 }}</strong>
+  </div>
+</section>
+
 <section class="toolbar">
   <form method="get" action="/routes" class="filters funding-filters">
     <input name="symbol" placeholder="Базовый актив" value="{{ symbol }}">
+    <select name="status">
+      <option value="" {% if not status %}selected{% endif %}>Все статусы</option>
+      {% for item in ["STRONG", "GOOD", "MARGINAL", "NEGATIVE", "UNAVAILABLE"] %}
+        <option value="{{ item }}" {% if status == item %}selected{% endif %}>{{ item|status_ru }}</option>
+      {% endfor %}
+    </select>
     <select name="spot_exchange">
       <option value="" {% if not spot_exchange %}selected{% endif %}>Любой spot</option>
       {% for item in ["BINANCE", "BYBIT"] %}
@@ -40,120 +76,93 @@
         <option value="{{ item }}" {% if futures_exchange == item %}selected{% endif %}>{{ item }}</option>
       {% endfor %}
     </select>
+    <input name="min_score" placeholder="Мин. оценка сделки" value="{{ min_score }}">
+    <input name="min_return" placeholder="Мин. доходность, %" value="{{ min_return }}">
+    <select name="sort">
+      {% for item in ["score", "return", "net", "funding", "asset", "updated"] %}
+        <option value="{{ item }}" {% if sort == item %}selected{% endif %}>
+          {% if item == "score" %}Оценка сделки{% elif item == "return" %}Доходность{% elif item == "net" %}Результат{% elif item == "funding" %}Funding{% elif item == "updated" %}Обновлено{% else %}Монета{% endif %}
+        </option>
+      {% endfor %}
+    </select>
+    <select name="direction">
+      <option value="desc" {% if direction == "desc" %}selected{% endif %}>По убыванию</option>
+      <option value="asc" {% if direction == "asc" %}selected{% endif %}>По возрастанию</option>
+    </select>
     <button class="button secondary" type="submit">Применить</button>
   </form>
 </section>
 
 <section class="panel">
   <div class="section-header">
-    <h2>Матрица доступности</h2>
-    <span class="muted">Активные USDT instruments</span>
+    <h2>Оценка сделки</h2>
+    <span class="muted">Аналитический рейтинг. Перед ручным входом обновите рынок и проверьте расчёт маршрута.</span>
   </div>
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>Актив</th>
-          <th>Binance Spot</th>
-          <th>Binance Perpetual</th>
-          <th>Bybit Spot</th>
-          <th>Bybit Perpetual</th>
+          <th>Монета</th>
+          <th>Спот</th>
+          <th>Фьючерсы</th>
+          <th title="Funding относится к futures venue маршрута.">Funding</th>
+          <th>Средний 14д</th>
+          <th>Оценка фандинга</th>
+          <th>Исполнимый базис</th>
+          <th>Проскальзывание</th>
+          <th>Используемый капитал</th>
+          <th>Ожидаемый результат</th>
+          <th>Доходность</th>
+          <th>Безубыточность</th>
+          <th>Оценка сделки</th>
+          <th>Статус</th>
+          <th>Действие</th>
         </tr>
       </thead>
       <tbody>
-        {% for item in availability %}
+        {% for item in opportunities %}
+          {% set total_slippage = item.spot_slippage + item.futures_slippage if item.spot_slippage is not none and item.futures_slippage is not none else none %}
+          {% set used_capital = item.spot_capital_used + item.futures_margin_used if item.spot_capital_used is not none and item.futures_margin_used is not none else none %}
+          {% set is_stale = item.evaluated_at < opportunity_stale_after %}
           <tr>
-            <td class="mono">{{ item.base_asset }}</td>
-            <td>{{ item.binance_spot|yes_no_ru }}</td>
-            <td>{{ item.binance_perpetual|yes_no_ru }}</td>
-            <td>{{ item.bybit_spot|yes_no_ru }}</td>
-            <td>{{ item.bybit_perpetual|yes_no_ru }}</td>
-          </tr>
-        {% else %}
-          <tr><td colspan="5" class="empty-state">Инструменты бирж еще не синхронизированы.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-
-<section class="panel">
-  <div class="section-header">
-    <h2>Доступные маршруты</h2>
-    <span class="muted">Instrument route exists; готовность к анализу считается отдельно</span>
-  </div>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Актив</th>
-          <th>Spot venue</th>
-          <th>Spot symbol</th>
-          <th>Futures venue</th>
-          <th>Futures symbol</th>
-          <th>Spot ask</th>
-          <th>Futures bid</th>
-          <th>Entry basis</th>
-          <th>Spot spread</th>
-          <th>Futures spread</th>
-          <th>Возраст market</th>
-          <th>Статус market</th>
-          <th>Текущий funding</th>
-          <th>Оценка funding 30д</th>
-          <th>Broker</th>
-          <th>Источник funding</th>
-          <th>Плановая готовность</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for route in routes %}
-          {% set market = market_by_route.get(route.id) if route.id else none %}
-          {% set funding = funding_by_futures.get(route.futures_instrument_id) %}
-          {% set planning = planning_by_route.get(route.id) if route.id else none %}
-          <tr>
-            <td class="mono">{{ route.base_asset }}</td>
-            <td>{{ route.spot_exchange.value }}</td>
-            <td>{{ route.spot_symbol }}</td>
-            <td>{{ route.futures_exchange.value }}</td>
-            <td>{{ route.futures_symbol }}</td>
-            <td class="mono">{{ market.spot_ask|price if market else "-" }}</td>
-            <td class="mono">{{ market.futures_bid|price if market else "-" }}</td>
-            <td class="mono">{{ market.entry_basis_rate|rate if market else "-" }}</td>
-            <td class="mono">{{ market.spot_spread_rate|rate if market else "-" }}</td>
-            <td class="mono">{{ market.futures_spread_rate|rate if market else "-" }}</td>
             <td class="mono">
-              {% if market %}
-                {% if market.spot_quote_age_seconds is not none and market.futures_quote_age_seconds is not none %}
-                  {{ [market.spot_quote_age_seconds, market.futures_quote_age_seconds]|max|seconds }}
-                {% elif market.spot_quote_age_seconds is not none %}
-                  {{ market.spot_quote_age_seconds|seconds }}
-                {% elif market.futures_quote_age_seconds is not none %}
-                  {{ market.futures_quote_age_seconds|seconds }}
-                {% else %}
-                  -
-                {% endif %}
-              {% else %}
-                -
-              {% endif %}
+              {{ item.asset }}
+              {% if is_stale %}<div class="muted small-value">Устарело</div>{% endif %}
             </td>
-            <td>{{ market.data_quality|status_ru if market else "Невалидно" }}</td>
-            <td class="mono">{{ funding.current.last_funding_rate|rate if funding and funding.current else "-" }}</td>
-            <td class="mono">{{ funding.statistics_30d.estimated_30d_rate|rate if funding and funding.statistics_30d else "-" }}</td>
-            <td>{{ route.execution_broker.value }}</td>
-            <td>{{ route.funding_exchange.value }}</td>
-            <td>{{ planning|status_ru if planning else "Маршрут доступен" }}</td>
+            <td>{{ item.spot_exchange.value }}</td>
+            <td>{{ item.futures_exchange.value }}</td>
+            <td class="mono {% if item.current_funding and item.current_funding > 0 %}positive{% elif item.current_funding and item.current_funding < 0 %}negative{% endif %}">
+              {{ item.current_funding|rate }}
+            </td>
+            <td class="mono">{{ item.mean_14d|rate }}</td>
+            <td class="mono">{{ item.funding_score|score }}</td>
+            <td class="mono">{{ item.executable_basis|rate }}</td>
+            <td class="mono">{{ total_slippage|rate }}</td>
+            <td class="mono">{{ used_capital|money }}</td>
+            <td class="mono {% if item.expected_net_result and item.expected_net_result > 0 %}positive{% elif item.expected_net_result and item.expected_net_result < 0 %}negative{% endif %}">
+              {{ item.expected_net_result|money }}
+            </td>
+            <td class="mono">{{ item.return_on_used_capital|rate }}</td>
+            <td class="mono">{{ item.break_even_days|days }}</td>
+            <td class="mono">{{ item.opportunity_score|score }}</td>
             <td>
-              {% if route.id %}
-                <a class="button secondary" href="/routes/{{ route.id }}">Открыть</a>
-              {% endif %}
+              <span class="badge status {{ item.opportunity_status.value|lower }}">{{ item.opportunity_status|status_ru }}</span>
+              {% for reason in item.reason_codes %}
+                <div class="muted small-value">{{ reason|status_ru }}</div>
+              {% endfor %}
             </td>
+            <td><a class="button secondary" href="/routes/{{ item.route_id }}">Открыть</a></td>
           </tr>
         {% else %}
-          <tr><td colspan="18" class="empty-state">Маршруты еще не сгенерированы.</td></tr>
+          <tr>
+            <td colspan="15" class="empty-state">
+              Возможности ещё не рассчитаны. Нажмите "Обновить возможности" на странице "Маршруты".
+            </td>
+          </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  {% include "partials/pagination.html" %}
 </section>
 {% endblock %}

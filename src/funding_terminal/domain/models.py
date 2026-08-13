@@ -156,7 +156,7 @@ class TradingSettings:
         return self._effective_fee(self.futures_taker_base_fee)
 
     def _effective_fee(self, base_fee: Decimal) -> Decimal:
-        return base_fee * (Decimal("1") - self.fee_discount_rate)
+        return base_fee
 
 
 @dataclass(frozen=True, slots=True)

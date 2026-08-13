@@ -7,6 +7,7 @@ import pytest
 
 from funding_terminal.config import Settings
 from funding_terminal.domain.enums import (
+    CapitalBottleneck,
     Exchange,
     ExecutionBroker,
     HedgeSizingStatus,
@@ -67,6 +68,30 @@ class FakeCapitalRepo:
                 available_capital_usdt=Decimal("1000"),
                 spot_budget_limit=Decimal("0"),
                 futures_margin_budget_limit=Decimal("1000"),
+                reserve_usdt=Decimal("0"),
+                futures_leverage=2,
+                enabled=True,
+            ),
+        )
+
+
+class CrossExchangeCapitalRepo:
+    async def list_allocations(self):
+        return (
+            ExchangeCapitalAllocation(
+                exchange=Exchange.BINANCE,
+                available_capital_usdt=Decimal("2300"),
+                spot_budget_limit=Decimal("2000"),
+                futures_margin_budget_limit=Decimal("300"),
+                reserve_usdt=Decimal("0"),
+                futures_leverage=2,
+                enabled=True,
+            ),
+            ExchangeCapitalAllocation(
+                exchange=Exchange.BYBIT,
+                available_capital_usdt=Decimal("1300"),
+                spot_budget_limit=Decimal("500"),
+                futures_margin_budget_limit=Decimal("800"),
                 reserve_usdt=Decimal("0"),
                 futures_leverage=2,
                 enabled=True,
@@ -140,6 +165,25 @@ async def test_hedge_sizing_service_reduces_to_futures_margin_capacity() -> None
     assert computation.result.spot_quote_used <= Decimal("2000")
     assert computation.result.futures_margin_required <= Decimal("1000")
     assert computation.result.futures_quantity == computation.result.net_spot_base_quantity
+
+
+@pytest.mark.asyncio
+async def test_cross_exchange_sizing_uses_spot_venue_spot_and_futures_venue_margin() -> None:
+    computation = await HedgeSizingService(
+        FakeRegistry(),  # type: ignore[arg-type]
+        FakeRouteRepo(),  # type: ignore[arg-type]
+        FakeInstrumentRepo(),  # type: ignore[arg-type]
+        CrossExchangeCapitalRepo(),  # type: ignore[arg-type]
+        FakeFeeRepo(),  # type: ignore[arg-type]
+        Settings(database_url="postgresql://example"),
+    ).size_route(1, spot_budget=Decimal("2000"), leverage=2)
+
+    assert computation.result.status == HedgeSizingStatus.FEASIBLE
+    assert computation.result.spot_budget_available == Decimal("2000")
+    assert computation.result.spot_quote_used <= Decimal("1600")
+    assert computation.result.futures_margin_available == Decimal("800")
+    assert computation.result.futures_margin_required <= Decimal("800")
+    assert computation.result.capital_bottleneck == CapitalBottleneck.FUTURES_MARGIN
 
 
 def _instrument(

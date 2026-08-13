@@ -18,9 +18,12 @@ from funding_terminal.domain.enums import (
     ExecutionMode,
     FeeDeductionAsset,
     FundingScenario,
+    MarketType,
+    OpportunityStatus,
 )
 from funding_terminal.domain.errors import FundingTerminalError
 from funding_terminal.domain.models import DashboardStats, TradingSettings
+from funding_terminal.domain.routes import ExchangeCapitalAllocation, FeeSchedule
 from funding_terminal.exchange.binance.client import BinancePublicClient
 from funding_terminal.exchange.registry import ExchangeAdapterRegistry, build_exchange_registry
 from funding_terminal.main import setup_logging
@@ -43,6 +46,7 @@ from funding_terminal.repositories.market_repository import (
     MarketQuoteRepository,
     RouteMarketSnapshotRepository,
 )
+from funding_terminal.repositories.opportunity_repository import OpportunityRepository
 from funding_terminal.repositories.settings_repository import SettingsRepository
 from funding_terminal.repositories.symbol_repository import SymbolRepository
 from funding_terminal.services.exchange_service import (
@@ -85,6 +89,11 @@ from funding_terminal.services.market_service import (
     format_order_book_analysis_lines,
     format_route_market_lines,
     load_market_status,
+)
+from funding_terminal.services.opportunity_service import (
+    OpportunityRankingService,
+    format_opportunity_lines,
+    format_opportunity_refresh_lines,
 )
 from funding_terminal.services.settings_service import format_decimal
 from funding_terminal.services.strategy_economics_service import (
@@ -132,7 +141,14 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("check-db")
     subparsers.add_parser("check-binance")
     subparsers.add_parser("check-bybit")
-    import_parser = subparsers.add_parser("import-universe")
+    import_parser = subparsers.add_parser(
+        "import-universe",
+        help=argparse.SUPPRESS,
+        description=(
+            "Legacy/dev-only manual universe import. "
+            "Production workflow uses refresh-candidates."
+        ),
+    )
     import_parser.add_argument("path")
     subparsers.add_parser("refresh-universe")
     subparsers.add_parser("status")
@@ -181,6 +197,30 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     candidates_parser.add_argument("--direction", choices=["asc", "desc"], default="desc")
     subparsers.add_parser("candidate-status")
+    refresh_opportunities_parser = subparsers.add_parser("refresh-opportunities")
+    refresh_opportunities_parser.add_argument("--candidate-limit", type=int, default=None)
+    refresh_opportunities_parser.add_argument("--holding-days", default="")
+    opportunities_parser = subparsers.add_parser("opportunities")
+    opportunities_parser.add_argument("--limit", type=int, default=50)
+    opportunities_parser.add_argument(
+        "--status",
+        choices=[status.value for status in OpportunityStatus],
+        default="",
+    )
+    opportunities_parser.add_argument("--spot-exchange", choices=_exchange_choices(), default="")
+    opportunities_parser.add_argument("--futures-exchange", choices=_exchange_choices(), default="")
+    opportunities_parser.add_argument("--min-score", default="")
+    opportunities_parser.add_argument(
+        "--min-return",
+        default="",
+        help="Minimum return on used capital as percent, for example 0.5 for 0.5%%.",
+    )
+    opportunities_parser.add_argument(
+        "--sort",
+        choices=["score", "return", "net", "funding", "asset", "updated"],
+        default="score",
+    )
+    opportunities_parser.add_argument("--direction", choices=["asc", "desc"], default="desc")
     funding_report_parser = subparsers.add_parser("funding-report")
     funding_report_parser.add_argument("--window", type=int, choices=[7, 14, 30], default=14)
     funding_report_parser.add_argument("--limit", type=int, default=20)
@@ -328,6 +368,10 @@ async def _run_async(args: argparse.Namespace, settings: Settings) -> int:
             return await _candidates(db, args)
         if args.command == "candidate-status":
             return await _candidate_status(db)
+        if args.command == "refresh-opportunities":
+            return await _refresh_opportunities(db, registry, settings, args)
+        if args.command == "opportunities":
+            return await _opportunities(db, args)
         if args.command == "funding-report":
             return await _funding_report(db, args)
         if args.command == "funding-health":
@@ -564,6 +608,64 @@ async def _candidate_status(db: Database) -> int:
         "last_successful_funding_sync: "
         f"{summary.last_successful_funding_sync or 'never'}"
     )
+    return 0
+
+
+async def _refresh_opportunities(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+    args: argparse.Namespace,
+) -> int:
+    if args.candidate_limit is not None and args.candidate_limit < 1:
+        print("error: --candidate-limit must be positive", file=sys.stderr)
+        return 2
+    try:
+        holding_days = (
+            _positive_decimal(args.holding_days, "--holding-days")
+            if args.holding_days
+            else None
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    result = await _opportunity_service(db, registry, settings).refresh(
+        candidate_limit=args.candidate_limit,
+        holding_days=holding_days,
+    )
+    for line in format_opportunity_refresh_lines(result):
+        print(line)
+    return 0 if result.run.status != "FAILED" else 1
+
+
+async def _opportunities(db: Database, args: argparse.Namespace) -> int:
+    if args.limit < 1:
+        print("error: --limit must be positive", file=sys.stderr)
+        return 2
+    try:
+        min_score = (
+            _non_negative_decimal(args.min_score, "--min-score") if args.min_score else None
+        )
+        min_return = (
+            _non_negative_decimal(args.min_return, "--min-return") / Decimal("100")
+            if args.min_return
+            else None
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    rows = await OpportunityRepository(db).list_results(
+        status=OpportunityStatus(args.status) if args.status else None,
+        spot_exchange=_parse_optional_exchange(args.spot_exchange),
+        futures_exchange=_parse_optional_exchange(args.futures_exchange),
+        min_score=min_score,
+        min_return=min_return,
+        sort=args.sort,
+        direction=args.direction,
+        limit=args.limit,
+    )
+    for line in format_opportunity_lines(rows):
+        print(line)
     return 0
 
 
@@ -848,6 +950,28 @@ def _candidate_discovery_service(
     )
 
 
+def _opportunity_service(
+    db: Database,
+    registry: ExchangeAdapterRegistry,
+    settings: Settings,
+) -> OpportunityRankingService:
+    return OpportunityRankingService(
+        settings=settings,
+        registry=registry,
+        settings_repo=SettingsRepository(db),
+        candidates=FundingCandidateRepository(db),
+        instruments=ExchangeInstrumentRepository(db),
+        routes=StrategyRouteRepository(db),
+        fee_schedules=FeeScheduleRepository(db),
+        capital_allocations=CapitalAllocationRepository(db),
+        market_quotes=MarketQuoteRepository(db),
+        route_markets=RouteMarketSnapshotRepository(db),
+        funding_statistics=FundingStatisticsRepository(db),
+        funding_sync=FundingSyncRepository(db),
+        opportunities=OpportunityRepository(db),
+    )
+
+
 def _parse_symbol_list(raw_symbols: str) -> tuple[str, ...]:
     if not raw_symbols.strip():
         return ()
@@ -915,13 +1039,22 @@ async def _status(
     exchange_stats = await ExchangeInstrumentRepository(db).dashboard_stats()
     fee_schedules = await FeeScheduleRepository(db).list_schedules()
     allocations = await CapitalAllocationRepository(db).list_allocations()
+    opportunity_run = await OpportunityRepository(db).last_run()
     database_ok, spot_ok, futures_ok, bybit_ok = await asyncio.gather(
         db.health_check(),
         client.check_spot(),
         client.check_futures(),
         registry.get(Exchange.BYBIT).health_check(),
     )
-    for line in format_status_lines(stats, trading_settings, database_ok, spot_ok, futures_ok):
+    for line in format_status_lines(
+        stats,
+        trading_settings,
+        database_ok,
+        spot_ok,
+        futures_ok,
+        fee_schedules=fee_schedules,
+        allocations=allocations,
+    ):
         print(line)
     print(f"bybit_public: {'OK' if bybit_ok else 'ERROR'}")
     print("multi_exchange:")
@@ -934,6 +1067,20 @@ async def _status(
     print(f"  execution_broker: {ExecutionBroker.TIGER.value}")
     print(f"  fee_schedules: {len(fee_schedules)}")
     print(f"  capital_allocations: {len(allocations)}")
+    print("opportunity_ranking:")
+    if opportunity_run is None:
+        print("  last_run: never")
+    else:
+        print(f"  last_run: {opportunity_run.started_at.isoformat()}")
+        print(f"  status: {opportunity_run.status}")
+        print(f"  candidate_limit: {opportunity_run.candidate_limit}")
+        print(f"  routes_analyzed: {opportunity_run.routes_analyzed}")
+        print(f"  positive: {opportunity_run.opportunities_positive}")
+        print(f"  negative: {opportunity_run.opportunities_negative}")
+        print(f"  unavailable: {opportunity_run.unavailable}")
+        print(f"  errors: {opportunity_run.error_count}")
+        duration = opportunity_run.duration_seconds or Decimal("0")
+        print(f"  duration_seconds: {format_decimal(duration)}")
     return 0 if database_ok and spot_ok and futures_ok and bybit_ok else 1
 
 
@@ -943,9 +1090,12 @@ def format_status_lines(
     database_ok: bool,
     spot_ok: bool,
     futures_ok: bool,
+    *,
+    fee_schedules: tuple[FeeSchedule, ...] = (),
+    allocations: tuple[ExchangeCapitalAllocation, ...] = (),
 ) -> list[str]:
     quote_asset = settings.quote_asset
-    return [
+    lines = [
         f"database: {'OK' if database_ok else 'ERROR'}",
         f"binance_spot: {'OK' if spot_ok else 'ERROR'}",
         f"binance_futures: {'OK' if futures_ok else 'ERROR'}",
@@ -954,28 +1104,81 @@ def format_status_lines(
         f"enabled_symbols: {stats.enabled_symbols}",
         f"rejected_symbols: {stats.rejected_symbols}",
         "capital:",
-        f"  total: {format_decimal(settings.total_capital)} {quote_asset}",
-        f"  spot_budget: {format_decimal(settings.spot_budget)} {quote_asset}",
-        "  futures_margin_budget: "
-        f"{format_decimal(settings.futures_margin_budget)} {quote_asset}",
-        f"  free_reserve: {format_decimal(settings.free_reserve)} {quote_asset}",
-        f"  leverage: {settings.futures_leverage}x",
-        f"  futures_capacity: {format_decimal(settings.max_futures_notional)} {quote_asset}",
-        f"  max_hedged_notional: {format_decimal(settings.max_hedged_notional)} {quote_asset}",
-        "fees:",
-        f"  discount: {format_decimal(settings.fee_discount_rate * 100)}%",
-        f"  spot_maker_base: {format_decimal(settings.spot_maker_base_fee * 100)}%",
-        f"  spot_maker_effective: {format_decimal(settings.effective_spot_maker_fee * 100)}%",
-        f"  spot_taker_base: {format_decimal(settings.spot_taker_base_fee * 100)}%",
-        f"  spot_taker_effective: {format_decimal(settings.effective_spot_taker_fee * 100)}%",
-        f"  futures_maker_base: {format_decimal(settings.futures_maker_base_fee * 100)}%",
-        "  futures_maker_effective: "
-        f"{format_decimal(settings.effective_futures_maker_fee * 100)}%",
-        f"  futures_taker_base: {format_decimal(settings.futures_taker_base_fee * 100)}%",
-        "  futures_taker_effective: "
-        f"{format_decimal(settings.effective_futures_taker_fee * 100)}%",
-        f"last_import: {stats.last_import_at or 'never'}",
     ]
+    if allocations:
+        total = sum(
+            (item.total_capital_usdt for item in allocations if item.enabled),
+            Decimal("0"),
+        )
+        for exchange in (Exchange.BINANCE, Exchange.BYBIT):
+            allocation = next((item for item in allocations if item.exchange == exchange), None)
+            if allocation is None:
+                continue
+            lines.extend(
+                [
+                    f"  {exchange.value.lower()}_spot: "
+                    f"{format_decimal(allocation.spot_capital_usdt)} {quote_asset}",
+                    f"  {exchange.value.lower()}_futures_margin: "
+                    f"{format_decimal(allocation.futures_capital_usdt)} {quote_asset}",
+                    f"  {exchange.value.lower()}_total: "
+                    f"{format_decimal(allocation.total_capital_usdt)} {quote_asset}",
+                ]
+            )
+        lines.append(f"  total: {format_decimal(total)} {quote_asset}")
+    else:
+        lines.extend(
+            [
+                f"  total: {format_decimal(settings.total_capital)} {quote_asset}",
+                f"  spot_capital: {format_decimal(settings.spot_budget)} {quote_asset}",
+                "  futures_margin: "
+                f"{format_decimal(settings.futures_margin_budget)} {quote_asset}",
+            ]
+        )
+    lines.extend(
+        [
+            f"  leverage: {settings.futures_leverage}x",
+            f"  futures_capacity: {format_decimal(settings.max_futures_notional)} {quote_asset}",
+            "  max_hedged_notional: "
+            f"{format_decimal(settings.max_hedged_notional)} {quote_asset}",
+            "fees:",
+        ]
+    )
+    if fee_schedules:
+        for exchange in (Exchange.BINANCE, Exchange.BYBIT):
+            for market_type in (MarketType.SPOT, MarketType.PERPETUAL):
+                schedule = next(
+                    (
+                        item
+                        for item in fee_schedules
+                        if item.execution_broker == ExecutionBroker.TIGER
+                        and item.exchange == exchange
+                        and item.market_type == market_type
+                    ),
+                    None,
+                )
+                if schedule is None:
+                    lines.append(f"  {exchange.value.lower()}_{market_type.value.lower()}: missing")
+                    continue
+                suffix = "review_required" if schedule.fee_review_required else "configured"
+                key = f"{exchange.value.lower()}_{market_type.value.lower()}"
+                lines.extend(
+                    [
+                        f"  {key}_maker: {format_decimal(schedule.effective_maker_fee * 100)}%",
+                        f"  {key}_taker: {format_decimal(schedule.effective_taker_fee * 100)}%",
+                        f"  {key}_status: {suffix}",
+                    ]
+                )
+    else:
+        lines.extend(
+            [
+                f"  spot_maker: {format_decimal(settings.effective_spot_maker_fee * 100)}%",
+                f"  spot_taker: {format_decimal(settings.effective_spot_taker_fee * 100)}%",
+                f"  futures_maker: {format_decimal(settings.effective_futures_maker_fee * 100)}%",
+                f"  futures_taker: {format_decimal(settings.effective_futures_taker_fee * 100)}%",
+            ]
+        )
+    lines.append(f"last_import: {stats.last_import_at or 'never'}")
+    return lines
 
 
 if __name__ == "__main__":

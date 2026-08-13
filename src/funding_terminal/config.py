@@ -30,6 +30,17 @@ class Settings(BaseSettings):
     spot_fee_deduction_asset: FeeDeductionAsset = FeeDeductionAsset.BASE
     adverse_basis_change_rate: Decimal = Field(default=Decimal("0.005"), ge=0)
     marginal_net_return_rate: Decimal = Field(default=Decimal("0.001"), ge=0)
+    opportunity_input_candidates_limit: int = Field(default=30, gt=0, le=500)
+    opportunity_holding_days: Decimal = Field(default=Decimal("7"), gt=0)
+    opportunity_max_concurrency: int = Field(default=5, gt=0, le=20)
+    opportunity_max_break_even_days: Decimal = Field(default=Decimal("14"), gt=0)
+    opportunity_stale_seconds: int = Field(default=300, gt=0)
+    opportunity_net_return_score_cap: Decimal = Field(default=Decimal("0.02"), gt=0)
+    opportunity_slippage_score_cap: Decimal = Field(default=Decimal("0.005"), gt=0)
+    opportunity_basis_score_cap: Decimal = Field(default=Decimal("0.01"), gt=0)
+    opportunity_strong_score_threshold: Decimal = Field(default=Decimal("80"), ge=0, le=100)
+    opportunity_good_score_threshold: Decimal = Field(default=Decimal("65"), ge=0, le=100)
+    opportunity_marginal_score_threshold: Decimal = Field(default=Decimal("45"), ge=0, le=100)
 
     import_max_rows: int = Field(default=1000, gt=0, le=50_000)
 

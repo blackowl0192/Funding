@@ -1,4 +1,5 @@
 import argparse
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -10,7 +11,7 @@ from funding_terminal.__main__ import (
     _sync_funding,
     format_status_lines,
 )
-from funding_terminal.domain.enums import Exchange
+from funding_terminal.domain.enums import Exchange, ExecutionBroker, MarketType
 from funding_terminal.domain.funding import (
     DataQuality,
     FundingStatistics,
@@ -18,12 +19,19 @@ from funding_terminal.domain.funding import (
     FundingTrend,
 )
 from funding_terminal.domain.models import DashboardStats
+from funding_terminal.domain.routes import ExchangeCapitalAllocation, FeeSchedule
 from funding_terminal.services.funding_service import format_funding_report_lines
 from funding_terminal.services.settings_service import DEFAULT_TRADING_SETTINGS
 
 
 def test_status_prints_capital_and_fee_breakdown() -> None:
-    settings = DEFAULT_TRADING_SETTINGS
+    settings = replace(
+        DEFAULT_TRADING_SETTINGS,
+        total_capital=Decimal("4000"),
+        spot_budget=Decimal("2500"),
+        futures_margin_budget=Decimal("1500"),
+        futures_leverage=2,
+    )
     stats = DashboardStats(
         total_symbols=3,
         eligible_symbols=2,
@@ -33,20 +41,39 @@ def test_status_prints_capital_and_fee_breakdown() -> None:
         settings=settings,
     )
 
-    output = "\n".join(format_status_lines(stats, settings, True, True, True))
+    output = "\n".join(
+        format_status_lines(
+            stats,
+            settings,
+            True,
+            True,
+            True,
+            fee_schedules=(
+                _fee(Exchange.BINANCE, MarketType.SPOT, "0.00055", "0.001"),
+                _fee(Exchange.BINANCE, MarketType.PERPETUAL, "0.0002", "0.0005"),
+                _fee(Exchange.BYBIT, MarketType.SPOT, "0.001", "0.001"),
+                _fee(Exchange.BYBIT, MarketType.PERPETUAL, "0.0002", "0.00055"),
+            ),
+            allocations=(
+                _allocation(Exchange.BINANCE, "1500", "500"),
+                _allocation(Exchange.BYBIT, "1000", "1000"),
+            ),
+        )
+    )
 
     assert "capital:" in output
     assert "  total: 4000 USDT" in output
-    assert "  spot_budget: 2000 USDT" in output
-    assert "  futures_margin_budget: 2000 USDT" in output
-    assert "  futures_capacity: 2000 USDT" in output
-    assert "  max_hedged_notional: 2000 USDT" in output
+    assert "  binance_spot: 1500 USDT" in output
+    assert "  binance_futures_margin: 500 USDT" in output
+    assert "  bybit_spot: 1000 USDT" in output
+    assert "  bybit_futures_margin: 1000 USDT" in output
+    assert "  futures_capacity: 3000 USDT" in output
+    assert "  max_hedged_notional: 2500 USDT" in output
     assert "fees:" in output
-    assert "  discount: 45%" in output
-    assert "  spot_maker_base: 0.1%" in output
-    assert "  spot_maker_effective: 0.055%" in output
-    assert "  futures_taker_base: 0.05%" in output
-    assert "  futures_taker_effective: 0.0275%" in output
+    assert "discount" not in output
+    assert "  binance_spot_maker: 0.055%" in output
+    assert "  binance_spot_taker: 0.1%" in output
+    assert "  bybit_perpetual_taker: 0.055%" in output
 
 
 def test_parse_symbol_list() -> None:
@@ -122,6 +149,36 @@ def test_funding_report_lines_use_stage_2_terminology() -> None:
     assert "0.0100%" in output
     assert "21.60 USDT" in output
     assert "Profit" not in output
+
+
+def _fee(
+    exchange: Exchange,
+    market_type: MarketType,
+    maker: str,
+    taker: str,
+) -> FeeSchedule:
+    return FeeSchedule(
+        execution_broker=ExecutionBroker.TIGER,
+        exchange=exchange,
+        market_type=market_type,
+        maker_base_fee=Decimal(maker),
+        taker_base_fee=Decimal(taker),
+        discount_rate=Decimal("0.45"),
+        rebate_rate=None,
+        fee_review_required=False,
+    )
+
+
+def _allocation(exchange: Exchange, spot: str, futures: str) -> ExchangeCapitalAllocation:
+    return ExchangeCapitalAllocation(
+        exchange=exchange,
+        available_capital_usdt=Decimal(spot) + Decimal(futures),
+        spot_budget_limit=Decimal(spot),
+        futures_margin_budget_limit=Decimal(futures),
+        reserve_usdt=Decimal("0"),
+        futures_leverage=2,
+        enabled=True,
+    )
 
 
 @pytest.mark.asyncio

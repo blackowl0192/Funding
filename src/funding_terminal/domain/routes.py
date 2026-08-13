@@ -80,11 +80,15 @@ class FeeSchedule:
 
     @property
     def effective_maker_fee(self) -> Decimal:
-        return self.maker_base_fee * (Decimal("1") - self.discount_rate)
+        return self.maker_base_fee
 
     @property
     def effective_taker_fee(self) -> Decimal:
-        return self.taker_base_fee * (Decimal("1") - self.discount_rate)
+        return self.taker_base_fee
+
+    @property
+    def configured(self) -> bool:
+        return not self.fee_review_required
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,3 +100,19 @@ class ExchangeCapitalAllocation:
     reserve_usdt: Decimal
     futures_leverage: int
     enabled: bool
+
+    @property
+    def spot_capital_usdt(self) -> Decimal:
+        return self.spot_budget_limit
+
+    @property
+    def futures_capital_usdt(self) -> Decimal:
+        return self.futures_margin_budget_limit
+
+    @property
+    def total_capital_usdt(self) -> Decimal:
+        return self.spot_capital_usdt + self.futures_capital_usdt
+
+    @property
+    def max_futures_notional(self) -> Decimal:
+        return self.futures_capital_usdt * Decimal(self.futures_leverage)

@@ -261,26 +261,97 @@ class FundingCandidateRepository:
         self,
         *,
         show_rejected: bool = False,
+        statuses: Sequence[CandidateStatus] | None = None,
+        search: str = "",
         sort: str = "score",
         direction: str = "desc",
         limit: int = 50,
+        offset: int = 0,
     ) -> tuple[FundingCandidate, ...]:
         order_column = CANDIDATE_SORT_COLUMNS.get(sort, "funding_score")
         order_direction = "ASC" if direction.lower() == "asc" else "DESC"
-        where = ""
-        if not show_rejected:
-            where = "WHERE status IN ('FUNDING_ELIGIBLE', 'READY_FOR_ANALYSIS')"
+        where, params = _candidate_where(
+            show_rejected=show_rejected,
+            statuses=statuses,
+            search=search,
+        )
+        params.append(limit)
+        limit_param = len(params)
+        params.append(offset)
+        offset_param = len(params)
         rows = await self._db.fetch(
             f"""
             SELECT *
             FROM funding_candidates
             {where}
             ORDER BY {order_column} {order_direction} NULLS LAST, base_asset ASC
-            LIMIT $1
+            LIMIT ${limit_param}
+            OFFSET ${offset_param}
             """,
-            limit,
+            *params,
         )
         return tuple(_candidate_from_row(row) for row in rows)
+
+    async def count_candidates(
+        self,
+        *,
+        show_rejected: bool = False,
+        statuses: Sequence[CandidateStatus] | None = None,
+        search: str = "",
+    ) -> int:
+        where, params = _candidate_where(
+            show_rejected=show_rejected,
+            statuses=statuses,
+            search=search,
+        )
+        value = await self._db.fetchval(
+            f"""
+            SELECT COUNT(*)::int
+            FROM funding_candidates
+            {where}
+            """,
+            *params,
+        )
+        return _int(value or 0)
+
+    async def list_by_base_assets(
+        self,
+        base_assets: Sequence[str],
+    ) -> tuple[FundingCandidate, ...]:
+        normalized = sorted({item.strip().upper() for item in base_assets if item.strip()})
+        if not normalized:
+            return ()
+        rows = await self._db.fetch(
+            """
+            SELECT *
+            FROM funding_candidates
+            WHERE base_asset = ANY($1::text[])
+            ORDER BY base_asset
+            """,
+            normalized,
+        )
+        return tuple(_candidate_from_row(row) for row in rows)
+
+    async def list_eligible_venue_evaluations(
+        self,
+        symbol_ids: Sequence[int],
+    ) -> tuple[FundingCandidateVenueEvaluation, ...]:
+        normalized = sorted({int(item) for item in symbol_ids})
+        if not normalized:
+            return ()
+        rows = await self._db.fetch(
+            """
+            SELECT fve.*,
+                   s.base_asset
+            FROM funding_candidate_venue_evaluations fve
+            JOIN symbols s ON s.id = fve.symbol_id
+            WHERE fve.symbol_id = ANY($1::bigint[])
+              AND fve.status IN ('FUNDING_ELIGIBLE', 'READY_FOR_ANALYSIS')
+            ORDER BY fve.funding_score DESC NULLS LAST, s.base_asset ASC
+            """,
+            normalized,
+        )
+        return tuple(_venue_from_row(row) for row in rows)
 
     async def status_summary(self) -> CandidateStatusSummary:
         row = await self._db.fetchrow(
@@ -375,6 +446,27 @@ def _candidate_args(item: FundingCandidate) -> tuple[object, ...]:
     )
 
 
+def _candidate_where(
+    *,
+    show_rejected: bool,
+    statuses: Sequence[CandidateStatus] | None,
+    search: str,
+) -> tuple[str, list[object]]:
+    clauses: list[str] = []
+    params: list[object] = []
+    if statuses is not None:
+        params.append([status.value for status in statuses])
+        clauses.append(f"status = ANY(${len(params)}::text[])")
+    elif not show_rejected:
+        clauses.append("status IN ('FUNDING_ELIGIBLE', 'READY_FOR_ANALYSIS')")
+    normalized_search = search.strip().upper()
+    if normalized_search:
+        params.append(f"%{normalized_search}%")
+        clauses.append(f"base_asset LIKE ${len(params)}")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, params
+
+
 def _candidate_from_row(row: Mapping[str, object]) -> FundingCandidate:
     return FundingCandidate(
         symbol_id=_int(row["symbol_id"]),
@@ -398,6 +490,33 @@ def _candidate_from_row(row: Mapping[str, object]) -> FundingCandidate:
         funding_event_count=_int(row["funding_event_count"] or 0),
         available_routes_count=_int(row["available_routes_count"] or 0),
         analysis_ready_routes_count=_int(row["analysis_ready_routes_count"] or 0),
+        rejection_reason=_reason_or_none(row["rejection_reason"]),
+        evaluated_at=_datetime(row["evaluated_at"]),
+    )
+
+
+def _venue_from_row(row: Mapping[str, object]) -> FundingCandidateVenueEvaluation:
+    return FundingCandidateVenueEvaluation(
+        symbol_id=_int(row["symbol_id"]),
+        base_asset=str(row["base_asset"]),
+        futures_instrument_id=_int(row["futures_instrument_id"]),
+        futures_symbol=str(row["futures_symbol"]),
+        futures_exchange=Exchange(str(row["futures_exchange"])),
+        status=CandidateStatus(str(row["status"])),
+        reliability=CandidateReliability(str(row["reliability"])),
+        funding_score=_decimal(row["funding_score"]),
+        stability_component=_decimal(row["stability_component"]),
+        positive_ratio_component=_decimal(row["positive_ratio_component"]),
+        funding_strength_component=_decimal(row["funding_strength_component"]),
+        trend_component=_decimal(row["trend_component"]),
+        current_funding_rate=_decimal_or_none(row["current_funding_rate"]),
+        mean_funding_rate=_decimal_or_none(row["mean_funding_rate"]),
+        median_funding_rate=_decimal_or_none(row["median_funding_rate"]),
+        positive_ratio=_decimal_or_none(row["positive_ratio"]),
+        stability_score=_decimal_or_none(row["stability_score"]),
+        trend=_trend_or_none(row["trend"]),
+        data_quality=_str_or_none(row["data_quality"]),
+        funding_event_count=_int(row["funding_event_count"] or 0),
         rejection_reason=_reason_or_none(row["rejection_reason"]),
         evaluated_at=_datetime(row["evaluated_at"]),
     )

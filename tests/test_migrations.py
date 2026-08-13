@@ -16,7 +16,18 @@ def test_discover_migrations_sorted_by_numeric_prefix(tmp_path: Path) -> None:
 def test_project_migrations_include_capital_and_fee_model() -> None:
     migrations = discover_migrations(Path("migrations"))
 
-    assert [migration.version for migration in migrations] == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert [migration.version for migration in migrations] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+    ]
     assert migrations[1].name == "002_capital_and_fee_model.sql"
     assert migrations[2].name == "003_funding_analytics.sql"
     assert migrations[3].name == "004_multi_exchange_foundation.sql"
@@ -24,6 +35,8 @@ def test_project_migrations_include_capital_and_fee_model() -> None:
     assert migrations[5].name == "006_funding_exit_settings.sql"
     assert migrations[6].name == "007_funding_settlement_observations.sql"
     assert migrations[7].name == "008_funding_candidates.sql"
+    assert migrations[8].name == "009_exchange_fee_capital_simplification.sql"
+    assert migrations[9].name == "010_route_opportunities.sql"
 
 
 def test_capital_fee_migration_is_idempotent_sql() -> None:
@@ -103,3 +116,25 @@ def test_funding_candidates_migration_creates_current_state_tables() -> None:
     assert "UNIQUE(symbol_id, futures_instrument_id)" in sql
     assert "UNIQUE(base_asset)" in sql
     assert "idx_funding_candidates_status_score" in sql
+
+
+def test_exchange_fee_capital_simplification_migration_is_non_destructive() -> None:
+    sql = Path("migrations/009_exchange_fee_capital_simplification.sql").read_text(
+        encoding="utf-8"
+    )
+
+    assert "intentionally non-destructive" in sql
+    assert "discount_rate" in sql
+    assert "UPDATE exchange_fee_schedules" not in sql
+    assert "DROP COLUMN" not in sql
+
+
+def test_route_opportunities_migration_creates_current_state_and_run_tables() -> None:
+    sql = Path("migrations/010_route_opportunities.sql").read_text(encoding="utf-8")
+
+    assert "CREATE TABLE IF NOT EXISTS opportunity_refresh_runs" in sql
+    assert "CREATE TABLE IF NOT EXISTS route_opportunities" in sql
+    assert "route_id BIGINT PRIMARY KEY REFERENCES strategy_routes(id)" in sql
+    assert "opportunity_score NUMERIC" in sql
+    assert "opportunity_status TEXT NOT NULL CHECK" in sql
+    assert "idx_route_opportunities_score" in sql

@@ -5,8 +5,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
@@ -21,16 +22,12 @@ from funding_terminal.domain.enums import (
     FeeDeductionAsset,
     FundingScenario,
     MarketType,
+    OpportunityStatus,
 )
 from funding_terminal.domain.errors import FundingTerminalError, SettingsValidationError
-from funding_terminal.domain.funding import (
-    ensure_utc,
-    format_money,
-    format_rate_percent,
-    format_ratio_percent,
-)
 from funding_terminal.domain.funding_persistence import PositionContext
-from funding_terminal.domain.routes import FeeSchedule
+from funding_terminal.domain.models import TradingSettings
+from funding_terminal.domain.routes import ExchangeCapitalAllocation, FeeSchedule
 from funding_terminal.exchange.binance.client import BinancePublicClient
 from funding_terminal.exchange.registry import ExchangeAdapterRegistry
 from funding_terminal.repositories.candidate_repository import FundingCandidateRepository
@@ -47,11 +44,11 @@ from funding_terminal.repositories.funding_repository import (
     FundingStatisticsRepository,
     FundingSyncRepository,
 )
-from funding_terminal.repositories.import_repository import ImportRepository
 from funding_terminal.repositories.market_repository import (
     MarketQuoteRepository,
     RouteMarketSnapshotRepository,
 )
+from funding_terminal.repositories.opportunity_repository import OpportunityRepository
 from funding_terminal.repositories.settings_repository import SettingsRepository
 from funding_terminal.repositories.symbol_repository import SymbolRepository
 from funding_terminal.services.exchange_service import RouteGenerationService
@@ -69,7 +66,6 @@ from funding_terminal.services.hedge_sizing_service import (
     HedgeSizingComputation,
     HedgeSizingService,
 )
-from funding_terminal.services.import_service import ImportService
 from funding_terminal.services.market_service import (
     MarketDataService,
     MarketWorkflowService,
@@ -77,10 +73,23 @@ from funding_terminal.services.market_service import (
     RouteMarketService,
     default_spot_budget,
 )
+from funding_terminal.services.opportunity_service import OpportunityRankingService
 from funding_terminal.services.route_feasibility_service import planning_feasibility_map
-from funding_terminal.services.settings_service import SettingsService, format_decimal
+from funding_terminal.services.settings_service import SettingsService
+from funding_terminal.services.settings_service import format_decimal as settings_format_decimal
 from funding_terminal.services.strategy_economics_service import StrategyEconomicsService
 from funding_terminal.services.universe_service import UniverseService
+from funding_terminal.web.formatting import (
+    format_days_display,
+    format_decimal_display,
+    format_percent_display,
+    format_quantity_display,
+    format_ratio_display,
+    format_score,
+    format_usdt_display,
+    format_utc_display,
+)
+from funding_terminal.web.pagination import DEFAULT_PAGE_SIZE, build_pagination
 
 router = APIRouter()
 templates = Jinja2Templates(directory=Path(__file__).resolve().parent / "templates")
@@ -93,7 +102,6 @@ class WebServices:
     binance_client: BinancePublicClient
     exchange_registry: ExchangeAdapterRegistry | None
     symbols: SymbolRepository
-    imports: ImportRepository
     settings_repo: SettingsRepository
 
 
@@ -105,7 +113,6 @@ def _services(request: Request) -> WebServices:
         binance_client=request.app.state.binance_client,
         exchange_registry=getattr(request.app.state, "exchange_registry", None),
         symbols=SymbolRepository(db),
-        imports=ImportRepository(db),
         settings_repo=SettingsRepository(db),
     )
 
@@ -115,37 +122,35 @@ def _is_htmx(request: Request) -> bool:
 
 
 def _percent(value: Decimal) -> str:
-    return format_decimal(value * Decimal("100"))
+    return format_decimal_display(value * Decimal("100"))
 
 
 def _rate(value: Decimal | None) -> str:
-    return format_rate_percent(value)
+    return format_percent_display(value)
 
 
 def _ratio(value: Decimal | None) -> str:
-    return format_ratio_percent(value)
+    return format_ratio_display(value)
 
 
 def _money(value: Decimal | None, quote_asset: str = "USDT") -> str:
-    return format_money(value, quote_asset)
+    return format_usdt_display(value, quote_asset)
 
 
 def _price(value: Decimal | None) -> str:
     if value is None:
         return "-"
-    return format_decimal(value)
+    return format_quantity_display(value)
 
 
 def _seconds(value: Decimal | None) -> str:
     if value is None:
         return "-"
-    return f"{format_decimal(value)}s"
+    return f"{format_decimal_display(value)}s"
 
 
 def _utc(value: datetime | None) -> str:
-    if value is None:
-        return "-"
-    return ensure_utc(value).strftime("%Y-%m-%d %H:%M UTC")
+    return format_utc_display(value)
 
 
 def _streak_duration(count: int, interval_hours: Decimal | None) -> str:
@@ -154,7 +159,7 @@ def _streak_duration(count: int, interval_hours: Decimal | None) -> str:
     if interval_hours is None or interval_hours <= 0:
         return f"{count} событий"
     days = Decimal(count) * interval_hours / Decimal("24")
-    return f"{count} событий (~{format_decimal(days)} дн.)"
+    return f"{count} событий (~{format_days_display(days)})"
 
 
 def _enum_label(value: object) -> str:
@@ -171,7 +176,7 @@ def _status_ru(value: object) -> str:
         "REJECTED": "Отклонено",
         "AMBIGUOUS": "Неоднозначно",
         "STALE": "Устарело",
-        "GOOD": "Хорошее",
+        "GOOD": "Хорошая",
         "PARTIAL": "Частичное",
         "INSUFFICIENT": "Недостаточно",
         "STABLE": "Стабильно",
@@ -208,10 +213,15 @@ def _status_ru(value: object) -> str:
         "BELOW_MIN_NOTIONAL": "Ниже минимального нотионала",
         "HEDGE_MISMATCH_TOO_HIGH": "Высокое расхождение hedge",
         "INVALID_MARKET_DATA": "Невалидные market data",
+        "NONE": "Нет",
+        "SPOT_CAPITAL": "Спот капитал",
+        "FUTURES_MARGIN": "Фьючерсная маржа",
+        "MARKET/INSTRUMENT": "Рынок или инструмент",
         "POSITIVE": "Положительный",
         "MARGINAL": "Пограничный",
         "NEGATIVE": "Отрицательный",
         "UNAVAILABLE": "Недоступно",
+        "STRONG": "Сильная возможность",
         "KEEP": "Держать",
         "WATCH": "Наблюдать",
         "EXIT_CANDIDATE": "Рассмотреть выход",
@@ -224,6 +234,15 @@ def _status_ru(value: object) -> str:
         "CONFIRMED": "Подтвержден",
         "NOT_FOUND": "Не найден",
         "FAILED": "Ошибка",
+        "SPOT_CAPITAL_NOT_CONFIGURED": "Нет spot капитала",
+        "FUTURES_CAPITAL_NOT_CONFIGURED": "Нет futures маржи",
+        "FUNDING_NOT_ELIGIBLE": "Funding не прошёл фильтр",
+        "INSTRUMENT_UNAVAILABLE": "Инструмент недоступен",
+        "ORDER_BOOK_UNAVAILABLE": "Стакан недоступен",
+        "SIZING_UNAVAILABLE": "Sizing недоступен",
+        "ECONOMICS_UNAVAILABLE": "Экономика недоступна",
+        "NEGATIVE_ECONOMICS": "Экономика отрицательная",
+        "BREAK_EVEN_ABOVE_LIMIT": "Break-even выше лимита",
     }
     raw = _enum_label(value)
     return labels.get(raw, raw)
@@ -276,7 +295,7 @@ def _reason_ru(value: object) -> str:
 def _hours(value: Decimal | None) -> str:
     if value is None:
         return "-"
-    return f"{format_decimal(value)} ч."
+    return f"{format_decimal_display(value)} ч."
 
 
 def _text_ru(value: object) -> str:
@@ -328,12 +347,61 @@ def _text_ru(value: object) -> str:
     return labels.get(raw, raw)
 
 
+def _rejection_fact(candidate: object, settings: TradingSettings) -> str:
+    reason = _enum_label(getattr(candidate, "rejection_reason", ""))
+    if reason == "NO_AVAILABLE_ROUTE":
+        return f"{getattr(candidate, 'available_routes_count', 0)} маршрутов"
+    if reason == "INSUFFICIENT_FUNDING_HISTORY":
+        return f"{getattr(candidate, 'funding_event_count', 0)} выплат"
+    if reason == "MEAN_FUNDING_TOO_LOW":
+        return _rate(getattr(candidate, "mean_funding_rate", None))
+    if reason == "MEDIAN_FUNDING_TOO_LOW":
+        return _rate(getattr(candidate, "median_funding_rate", None))
+    if reason == "POSITIVE_RATIO_TOO_LOW":
+        return _ratio(getattr(candidate, "positive_ratio", None))
+    if reason == "STABILITY_TOO_LOW":
+        return format_score(getattr(candidate, "stability_score", None))
+    if reason == "CURRENT_FUNDING_TOO_NEGATIVE":
+        return _rate(getattr(candidate, "current_funding_rate", None))
+    if reason == "POOR_DATA_QUALITY":
+        return _status_ru(getattr(candidate, "reliability", "UNKNOWN"))
+    if reason == "NO_ELIGIBLE_FUTURES_VENUE":
+        return _status_ru(getattr(candidate, "status", "REJECTED"))
+    return "-"
+
+
+def _rejection_requirement(candidate: object, settings: TradingSettings) -> str:
+    reason = _enum_label(getattr(candidate, "rejection_reason", ""))
+    if reason == "NO_AVAILABLE_ROUTE":
+        return "минимум 1 Spot->Perp маршрут"
+    if reason == "INSUFFICIENT_FUNDING_HISTORY":
+        return f"минимум {settings.candidate_min_funding_events} выплат"
+    if reason == "MEAN_FUNDING_TOO_LOW":
+        return f"средний funding >= {_rate(settings.candidate_min_mean_funding_rate)}"
+    if reason == "MEDIAN_FUNDING_TOO_LOW":
+        return f"медиана funding >= {_rate(settings.candidate_min_median_funding_rate)}"
+    if reason == "POSITIVE_RATIO_TOO_LOW":
+        return f"положительных >= {_ratio(settings.candidate_min_positive_ratio)}"
+    if reason == "STABILITY_TOO_LOW":
+        return f"стабильность >= {format_score(settings.candidate_min_stability_score)}"
+    if reason == "CURRENT_FUNDING_TOO_NEGATIVE":
+        return f"текущий funding >= {_rate(settings.candidate_max_current_negative_rate)}"
+    if reason == "POOR_DATA_QUALITY":
+        return "хорошее качество данных"
+    if reason == "NO_ELIGIBLE_FUTURES_VENUE":
+        return "подходящая futures venue"
+    return "см. настройки отбора"
+
+
 templates.env.filters["percent"] = _percent
-templates.env.filters["decimal"] = format_decimal
+templates.env.filters["decimal"] = format_decimal_display
 templates.env.filters["rate"] = _rate
 templates.env.filters["ratio"] = _ratio
 templates.env.filters["money"] = _money
 templates.env.filters["price"] = _price
+templates.env.filters["score"] = format_score
+templates.env.filters["quantity"] = format_quantity_display
+templates.env.filters["days"] = format_days_display
 templates.env.filters["seconds"] = _seconds
 templates.env.filters["utc"] = _utc
 templates.env.filters["streak"] = _streak_duration
@@ -344,6 +412,8 @@ templates.env.filters["basis_scenario_ru"] = _basis_scenario_ru
 templates.env.filters["reason_ru"] = _reason_ru
 templates.env.filters["hours"] = _hours
 templates.env.filters["text_ru"] = _text_ru
+templates.env.filters["rejection_fact"] = _rejection_fact
+templates.env.filters["rejection_requirement"] = _rejection_requirement
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -352,6 +422,18 @@ async def dashboard(request: Request) -> HTMLResponse:
     trading_settings = await services.settings_repo.get()
     stats = await services.symbols.dashboard_stats(trading_settings)
     multi_stats = await ExchangeInstrumentRepository(services.db).dashboard_stats()
+    candidate_summary = await FundingCandidateRepository(services.db).status_summary()
+    observer_summary = await FundingSettlementObservationRepository(services.db).summary(
+        tracked_instruments=(
+            multi_stats.binance_funding_instruments + multi_stats.bybit_funding_instruments
+        )
+    )
+    opportunity_repo = OpportunityRepository(services.db)
+    top_opportunities = await opportunity_repo.top_current(
+        limit=5,
+        stale_seconds=services.settings.opportunity_stale_seconds,
+    )
+    last_opportunity_run = await opportunity_repo.last_run()
     database_ok, spot_ok, futures_ok = await asyncio.gather(
         services.db.health_check(),
         services.binance_client.check_spot(),
@@ -365,6 +447,10 @@ async def dashboard(request: Request) -> HTMLResponse:
             "active": "dashboard",
             "stats": stats,
             "multi_stats": multi_stats,
+            "candidate_summary": candidate_summary,
+            "observer_summary": observer_summary,
+            "top_opportunities": top_opportunities,
+            "last_opportunity_run": last_opportunity_run,
             "database_status": _status(database_ok),
             "spot_status": _status(spot_ok),
             "futures_status": _status(futures_ok),
@@ -399,69 +485,59 @@ async def health(request: Request) -> JSONResponse:
     )
 
 
-@router.get("/import", response_class=HTMLResponse)
-async def import_page(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse(
-        request,
-        "import.html",
-        {"active": "import", "result": None, "error": None},
-    )
-
-
-@router.post("/import", response_class=HTMLResponse)
-async def import_upload(request: Request, file: UploadFile = File(...)) -> HTMLResponse:
-    services = _services(request)
-    result = None
-    error = None
-    status_code = 200
-    try:
-        content = await file.read()
-        result = await ImportService(
-            services.settings,
-            services.symbols,
-            services.imports,
-            services.binance_client,
-        ).import_universe(file.filename or "upload", content)
-    except FundingTerminalError as exc:
-        error = str(exc)
-        status_code = 400
-
-    template = "partials/import_result.html" if _is_htmx(request) else "import.html"
-    return templates.TemplateResponse(
-        request,
-        template,
-        {"active": "import", "result": result, "error": error},
-        status_code=status_code,
-    )
-
-
 @router.get("/symbols", response_class=HTMLResponse)
 async def symbols_page(
     request: Request,
     search: str = "",
     filter_name: str = Query("eligible", alias="filter"),
+    show_rejected: str = "",
     sort: str = "score",
     direction: str = "desc",
     page: int = 1,
 ) -> HTMLResponse:
     services = _services(request)
     settings = await services.settings_repo.get()
+    if _checkbox(show_rejected):
+        filter_name = "rejected"
+    candidate_repo = FundingCandidateRepository(services.db)
+    statuses, show_all = _candidate_filter(filter_name)
+    total = await candidate_repo.count_candidates(
+        show_rejected=show_all,
+        statuses=statuses,
+        search=search,
+    )
+    pagination = build_pagination(
+        page=page,
+        total_items=total,
+        query={
+            "search": search,
+            "filter": filter_name,
+            "sort": sort,
+            "direction": direction,
+            "show_rejected": "1" if filter_name == "rejected" else "",
+        },
+    )
     candidates = await _candidate_rows(
         services,
         search=search,
         filter_name=filter_name,
         sort=sort,
         direction=direction,
+        offset=pagination.offset,
+        limit=pagination.page_size,
     )
     context = {
         "active": "symbols",
         "candidates": candidates,
         "candidate_summary": await FundingCandidateRepository(services.db).status_summary(),
+        "settings": settings,
         "quote_asset": settings.quote_asset,
         "search": search,
         "filter_name": filter_name,
         "sort": sort,
         "direction": direction,
+        "pagination": pagination,
+        "page_size": DEFAULT_PAGE_SIZE,
         "message": None,
         "error": None,
     }
@@ -475,8 +551,17 @@ async def funding_page(
     sort: str = "stability",
     direction: str = "desc",
     exchange: str = "",
+    page: int = 1,
+    observations_page: int = 1,
 ) -> HTMLResponse:
-    context = await _funding_context(request, sort=sort, direction=direction, exchange=exchange)
+    context = await _funding_context(
+        request,
+        sort=sort,
+        direction=direction,
+        exchange=exchange,
+        page=page,
+        observations_page=observations_page,
+    )
     return templates.TemplateResponse(request, "funding.html", context)
 
 
@@ -495,7 +580,12 @@ async def refresh_funding(request: Request) -> Response:
 
 
 @router.get("/funding/{base_asset}", response_class=HTMLResponse)
-async def funding_detail(request: Request, base_asset: str) -> HTMLResponse:
+async def funding_detail(
+    request: Request,
+    base_asset: str,
+    events_page: int = 1,
+    observations_page: int = 1,
+) -> HTMLResponse:
     services = _services(request)
     sync_repo = FundingSyncRepository(services.db)
     exchange = _parse_exchange(exchange_value=request.query_params.get("exchange", ""))
@@ -515,17 +605,53 @@ async def funding_detail(request: Request, base_asset: str) -> HTMLResponse:
         symbol.symbol_id,
         futures_instrument_id=symbol.futures_instrument_id,
     )
+    history_start = datetime.now(UTC) - timedelta(days=30)
+    total_events = await event_repo.count_events(
+        symbol.symbol_id,
+        futures_instrument_id=symbol.futures_instrument_id,
+        start_at=history_start,
+    )
+    events_pagination = build_pagination(
+        page=events_page,
+        total_items=total_events,
+        query={
+            "exchange": symbol.exchange.value,
+            "observations_page": str(observations_page),
+        },
+        page_param="events_page",
+    )
     events = await event_repo.list_events(
         symbol.symbol_id,
         futures_instrument_id=symbol.futures_instrument_id,
-        start_at=datetime.now(UTC) - timedelta(days=30),
-        limit=120,
+        start_at=history_start,
+        limit=events_pagination.page_size,
+        offset=events_pagination.offset,
+        descending=True,
     )
-    availability = await ExchangeInstrumentRepository(services.db).availability_matrix()
     routes = await StrategyRouteRepository(services.db).list_routes(base_asset=base_asset)
-    observations = await observation_repo.list_recent(
-        limit=20,
+    total_observations = await observation_repo.count_recent(
         futures_instrument_id=symbol.futures_instrument_id,
+    )
+    observations_pagination = build_pagination(
+        page=observations_page,
+        total_items=total_observations,
+        query={
+            "exchange": symbol.exchange.value,
+            "events_page": str(events_page),
+        },
+        page_param="observations_page",
+    )
+    observations = await observation_repo.list_recent(
+        limit=observations_pagination.page_size,
+        offset=observations_pagination.offset,
+        futures_instrument_id=symbol.futures_instrument_id,
+    )
+    chart_events = await event_repo.list_events(
+        symbol.symbol_id,
+        futures_instrument_id=symbol.futures_instrument_id,
+        start_at=history_start,
+        limit=90,
+        descending=False,
     )
     stats_by_window = {item.window_days: item for item in statistics}
     return templates.TemplateResponse(
@@ -537,14 +663,14 @@ async def funding_detail(request: Request, base_asset: str) -> HTMLResponse:
             "settings": settings,
             "current": current,
             "stats_by_window": stats_by_window,
-            "events": tuple(reversed(events)),
+            "events": events,
+            "events_pagination": events_pagination,
             "observations": observations,
-            "history_chart": _history_chart_points(events),
-            "availability": tuple(
-                row for row in availability if row.base_asset == symbol.base_asset
-            ),
+            "observations_pagination": observations_pagination,
+            "history_chart": _history_chart_points(chart_events),
             "routes": routes,
             "quote_asset": settings.quote_asset,
+            "page_size": DEFAULT_PAGE_SIZE,
             "message": None,
             "error": None,
         },
@@ -641,53 +767,111 @@ async def routes_page(
     symbol: str = "",
     spot_exchange: str = "",
     futures_exchange: str = "",
+    status: str = "",
+    min_score: str = "",
+    min_return: str = "",
+    sort: str = "score",
+    direction: str = "desc",
+    page: int = 1,
+    opportunity_message: str = "",
 ) -> HTMLResponse:
-    services = _services(request)
-    route_repo = StrategyRouteRepository(services.db)
-    routes = await route_repo.list_routes(
-        base_asset=symbol or None,
-        spot_exchange=_parse_exchange(exchange_value=spot_exchange),
-        futures_exchange=_parse_exchange(exchange_value=futures_exchange),
-        eligible_only=True,
+    context = await _routes_context(
+        request,
+        symbol=symbol,
+        spot_exchange=spot_exchange,
+        futures_exchange=futures_exchange,
+        status=status,
+        min_score=min_score,
+        min_return=min_return,
+        sort=sort,
+        direction=direction,
+        page=page,
+        message=opportunity_message or None,
     )
-    route_ids = tuple(route.id for route in routes if route.id is not None)
-    market_by_route = await RouteMarketSnapshotRepository(services.db).list_snapshots(
-        route_ids,
-        stale_seconds=services.settings.market_data_stale_seconds,
-    )
-    fee_schedules = await FeeScheduleRepository(services.db).list_schedules()
-    allocations = await CapitalAllocationRepository(services.db).list_allocations()
-    planning_by_route = planning_feasibility_map(
-        routes,
-        fee_schedules=fee_schedules,
-        allocations=allocations,
-        markets=market_by_route,
-    )
-    funding_rows = await FundingReportService(
-        services.settings_repo,
-        FundingStatisticsRepository(services.db),
-        FundingSyncRepository(services.db),
-    ).table_rows(window_days=14, sort="base_asset", direction="asc", limit=1000)
-    availability = await ExchangeInstrumentRepository(services.db).availability_matrix()
     return templates.TemplateResponse(
         request,
         "routes.html",
-        {
-            "active": "routes",
-            "routes": routes,
-            "market_by_route": market_by_route,
-            "planning_by_route": planning_by_route,
-            "funding_by_futures": {
-                row.futures_instrument_id: row for row in funding_rows if row.futures_instrument_id
-            },
-            "availability": availability,
+        context,
+    )
+
+
+async def _routes_context(
+    request: Request,
+    *,
+    symbol: str,
+    spot_exchange: str,
+    futures_exchange: str,
+    status: str,
+    min_score: str,
+    min_return: str,
+    sort: str,
+    direction: str,
+    page: int,
+    message: str | None = None,
+    error: str | None = None,
+) -> dict[str, object]:
+    services = _services(request)
+    parsed_spot = _parse_exchange(exchange_value=spot_exchange)
+    parsed_futures = _parse_exchange(exchange_value=futures_exchange)
+    parsed_status = _parse_opportunity_status(status)
+    parsed_min_score = _parse_optional_decimal(min_score)
+    parsed_min_return = _parse_optional_percent(min_return)
+    opportunity_repo = OpportunityRepository(services.db)
+    total_routes = await opportunity_repo.count_results(
+        asset=symbol or None,
+        status=parsed_status,
+        spot_exchange=parsed_spot,
+        futures_exchange=parsed_futures,
+        min_score=parsed_min_score,
+        min_return=parsed_min_return,
+    )
+    pagination = build_pagination(
+        page=page,
+        total_items=total_routes,
+        query={
             "symbol": symbol,
             "spot_exchange": spot_exchange,
             "futures_exchange": futures_exchange,
-            "message": None,
-            "error": None,
+            "status": status,
+            "min_score": min_score,
+            "min_return": min_return,
+            "sort": sort,
+            "direction": direction,
         },
     )
+    opportunities = await opportunity_repo.list_results(
+        asset=symbol or None,
+        status=parsed_status,
+        spot_exchange=parsed_spot,
+        futures_exchange=parsed_futures,
+        min_score=parsed_min_score,
+        min_return=parsed_min_return,
+        sort=sort,
+        direction=direction,
+        limit=pagination.page_size,
+        offset=pagination.offset,
+    )
+    last_run = await opportunity_repo.last_run()
+    return {
+        "active": "routes",
+        "opportunities": opportunities,
+        "last_opportunity_run": last_run,
+        "opportunity_stale_seconds": services.settings.opportunity_stale_seconds,
+        "opportunity_stale_after": datetime.now(UTC)
+        - timedelta(seconds=services.settings.opportunity_stale_seconds),
+        "pagination": pagination,
+        "page_size": DEFAULT_PAGE_SIZE,
+        "sort": sort,
+        "direction": direction,
+        "symbol": symbol,
+        "spot_exchange": spot_exchange,
+        "futures_exchange": futures_exchange,
+        "status": status,
+        "min_score": min_score,
+        "min_return": min_return,
+        "message": message,
+        "error": error,
+    }
 
 
 @router.post("/routes/refresh", response_class=HTMLResponse)
@@ -705,44 +889,66 @@ async def refresh_routes(request: Request) -> Response:
         error = str(exc)
     if not _is_htmx(request):
         return RedirectResponse("/routes", status_code=303)
-    routes = await StrategyRouteRepository(services.db).list_routes(eligible_only=True)
-    route_ids = tuple(route.id for route in routes if route.id is not None)
-    market_by_route = await RouteMarketSnapshotRepository(services.db).list_snapshots(
-        route_ids,
-        stale_seconds=services.settings.market_data_stale_seconds,
-    )
-    fee_schedules = await FeeScheduleRepository(services.db).list_schedules()
-    allocations = await CapitalAllocationRepository(services.db).list_allocations()
-    planning_by_route = planning_feasibility_map(
-        routes,
-        fee_schedules=fee_schedules,
-        allocations=allocations,
-        markets=market_by_route,
-    )
-    funding_rows = await FundingReportService(
-        services.settings_repo,
-        FundingStatisticsRepository(services.db),
-        FundingSyncRepository(services.db),
-    ).table_rows(window_days=14, sort="base_asset", direction="asc", limit=1000)
-    availability = await ExchangeInstrumentRepository(services.db).availability_matrix()
     return templates.TemplateResponse(
         request,
         "routes.html",
-        {
-            "active": "routes",
-            "routes": routes,
-            "market_by_route": market_by_route,
-            "planning_by_route": planning_by_route,
-            "funding_by_futures": {
-                row.futures_instrument_id: row for row in funding_rows if row.futures_instrument_id
-            },
-            "availability": availability,
-            "symbol": "",
-            "spot_exchange": "",
-            "futures_exchange": "",
-            "message": message,
-            "error": error,
-        },
+        await _routes_context(
+            request,
+            symbol="",
+            spot_exchange="",
+            futures_exchange="",
+            status="",
+            min_score="",
+            min_return="",
+            sort="score",
+            direction="desc",
+            page=1,
+            message=message,
+            error=error,
+        ),
+    )
+
+
+@router.post("/routes/refresh-opportunities", response_class=HTMLResponse)
+async def refresh_opportunities(request: Request) -> Response:
+    services = _services(request)
+    if services.exchange_registry is None:
+        raise HTTPException(status_code=503, detail="Exchange registry недоступен.")
+    try:
+        result = await _opportunity_service(services).refresh()
+    except FundingTerminalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    message = (
+        "Возможности обновлены. "
+        f"Кандидатов: {result.candidates_scanned}, "
+        f"маршрутов: {result.routes_considered}, "
+        f"проанализировано: {result.routes_analyzed}, "
+        f"положительных: {result.opportunities_positive}, "
+        f"недоступных: {result.unavailable}, "
+        f"ошибок: {result.error_count}, "
+        f"время: {format_decimal_display(result.duration_seconds, 2)} сек."
+    )
+    if not _is_htmx(request):
+        return RedirectResponse(
+            "/routes?" + urlencode({"opportunity_message": message}),
+            status_code=303,
+        )
+    return templates.TemplateResponse(
+        request,
+        "routes.html",
+        await _routes_context(
+            request,
+            symbol="",
+            spot_exchange="",
+            futures_exchange="",
+            status="",
+            min_score="",
+            min_return="",
+            sort="score",
+            direction="desc",
+            page=1,
+            message=message,
+        ),
     )
 
 
@@ -801,25 +1007,11 @@ async def _route_detail_response(
         route_id,
         stale_seconds=services.settings.market_data_stale_seconds,
     )
-    funding_rows = await FundingReportService(
-        services.settings_repo,
-        FundingStatisticsRepository(services.db),
-        FundingSyncRepository(services.db),
-    ).table_rows(
-        window_days=14,
-        sort="base_asset",
-        direction="asc",
-        limit=1000,
-        exchange=route.futures_exchange,
+    current_funding = await FundingCurrentRepository(services.db).get(
+        route.symbol_id,
+        futures_instrument_id=route.futures_instrument_id,
     )
-    funding = next(
-        (
-            row
-            for row in funding_rows
-            if row.futures_instrument_id == route.futures_instrument_id
-        ),
-        None,
-    )
+    funding = {"current": current_funding} if current_funding is not None else None
     funding_assessment_error = None
     if funding_assessment is None:
         try:
@@ -842,14 +1034,14 @@ async def _route_detail_response(
         allocations_by_exchange = {item.exchange: item for item in allocations}
     if spot_budget is None:
         default_budget = await default_spot_budget(allocation_repo, route.spot_exchange)
-        spot_budget = format_decimal(default_budget)
+        spot_budget = settings_format_decimal(default_budget)
     if leverage is None:
         futures_allocation = allocations_by_exchange.get(route.futures_exchange)
         leverage = str(futures_allocation.futures_leverage if futures_allocation else 2)
     if fee_deduction_asset is None:
         fee_deduction_asset = services.settings.spot_fee_deduction_asset.value
     if adverse_basis_change_percent is None:
-        adverse_basis_change_percent = format_decimal(
+        adverse_basis_change_percent = settings_format_decimal(
             services.settings.adverse_basis_change_rate * Decimal("100")
         )
     fee_schedules = await FeeScheduleRepository(services.db).list_schedules()
@@ -860,6 +1052,13 @@ async def _route_detail_response(
         allocations=allocations,
         markets={route_id: market} if market is not None else {},
     ).get(route_id)
+    opportunity = await OpportunityRepository(services.db).get_by_route_id(route_id)
+    opportunity_stale_after = datetime.now(UTC) - timedelta(
+        seconds=services.settings.opportunity_stale_seconds
+    )
+    opportunity_is_stale = (
+        opportunity is not None and opportunity.evaluated_at < opportunity_stale_after
+    )
     return templates.TemplateResponse(
         request,
         "route_detail.html",
@@ -887,6 +1086,9 @@ async def _route_detail_response(
             "funding_assessment": funding_assessment,
             "funding_assessment_error": funding_assessment_error,
             "exit_preview": exit_preview,
+            "opportunity": opportunity,
+            "opportunity_is_stale": opportunity_is_stale,
+            "opportunity_stale_seconds": services.settings.opportunity_stale_seconds,
             "message": None,
             "error": error,
         },
@@ -1216,14 +1418,116 @@ def _fee_schedule(
     )
 
 
-def _optional_percent(
+def _settings_context(
+    settings: TradingSettings,
+    *,
+    fee_schedules: tuple[FeeSchedule, ...],
+    allocations: tuple[ExchangeCapitalAllocation, ...],
+    message: str | None,
+    error: str | None,
+) -> dict[str, object]:
+    binance_allocation = _allocation(allocations, Exchange.BINANCE)
+    bybit_allocation = _allocation(allocations, Exchange.BYBIT)
+    return {
+        "active": "settings",
+        "settings": settings,
+        "binance_allocation": binance_allocation,
+        "bybit_allocation": bybit_allocation,
+        "binance_total_capital": binance_allocation.total_capital_usdt,
+        "bybit_total_capital": bybit_allocation.total_capital_usdt,
+        "exchange_total_capital": (
+            binance_allocation.total_capital_usdt + bybit_allocation.total_capital_usdt
+        ),
+        "exchange_total_futures_capacity": (
+            binance_allocation.futures_capital_usdt + bybit_allocation.futures_capital_usdt
+        )
+        * Decimal(settings.futures_leverage),
+        "binance_spot_fee": _fee_schedule(
+            fee_schedules,
+            Exchange.BINANCE,
+            MarketType.SPOT,
+        ),
+        "binance_futures_fee": _fee_schedule(
+            fee_schedules,
+            Exchange.BINANCE,
+            MarketType.PERPETUAL,
+        ),
+        "bybit_spot_fee": _fee_schedule(
+            fee_schedules,
+            Exchange.BYBIT,
+            MarketType.SPOT,
+        ),
+        "bybit_futures_fee": _fee_schedule(
+            fee_schedules,
+            Exchange.BYBIT,
+            MarketType.PERPETUAL,
+        ),
+        "message": message,
+        "error": error,
+    }
+
+
+def _allocation(
+    allocations: tuple[ExchangeCapitalAllocation, ...],
+    exchange: Exchange,
+) -> ExchangeCapitalAllocation:
+    return next(
+        (item for item in allocations if item.exchange == exchange),
+        _manual_allocation(
+            exchange,
+            spot_capital=Decimal("0"),
+            futures_capital=Decimal("0"),
+            leverage=1,
+        ),
+    )
+
+
+def _manual_fee_schedule(
     service: SettingsService,
-    value: str,
-    label: str,
-) -> Decimal | None:
-    if not value.strip():
-        return None
-    return service.percent_to_fraction(value, label)
+    existing_schedules: tuple[FeeSchedule, ...],
+    *,
+    exchange: Exchange,
+    market_type: MarketType,
+    maker_fee_percent: str,
+    taker_fee_percent: str,
+) -> FeeSchedule:
+    existing = _fee_schedule(existing_schedules, exchange, market_type)
+    label_prefix = f"{exchange.value} {market_type.value}"
+    return FeeSchedule(
+        execution_broker=ExecutionBroker.TIGER,
+        exchange=exchange,
+        market_type=market_type,
+        maker_base_fee=service.fee_percent_to_fraction(
+            maker_fee_percent,
+            f"{label_prefix} maker fee",
+        ),
+        taker_base_fee=service.fee_percent_to_fraction(
+            taker_fee_percent,
+            f"{label_prefix} taker fee",
+        ),
+        discount_rate=Decimal("0"),
+        rebate_rate=existing.rebate_rate if existing else None,
+        fee_review_required=False,
+    )
+
+
+def _manual_allocation(
+    exchange: Exchange,
+    *,
+    spot_capital: Decimal,
+    futures_capital: Decimal,
+    leverage: int,
+) -> ExchangeCapitalAllocation:
+    total = spot_capital + futures_capital
+    return ExchangeCapitalAllocation(
+        exchange=exchange,
+        available_capital_usdt=total,
+        spot_budget_limit=spot_capital,
+        futures_margin_budget_limit=futures_capital,
+        reserve_usdt=Decimal("0"),
+        futures_leverage=leverage,
+        enabled=True,
+    )
 
 
 def _checkbox(value: str | None) -> bool:
@@ -1235,6 +1539,8 @@ def _parse_non_negative_decimal(value: str, label: str) -> Decimal:
         parsed = Decimal(value.strip())
     except (AttributeError, InvalidOperation) as exc:
         raise ValueError(f"{label}: нужно десятичное число.") from exc
+    if not parsed.is_finite():
+        raise ValueError(f"{label}: значение должно быть конечным.")
     if parsed < 0:
         raise ValueError(f"{label}: значение не может быть отрицательным.")
     return parsed
@@ -1264,41 +1570,37 @@ async def settings_page(request: Request) -> HTMLResponse:
     services = _services(request)
     trading_settings = await services.settings_repo.get()
     fee_schedules = await FeeScheduleRepository(services.db).list_schedules()
+    allocations = await CapitalAllocationRepository(services.db).list_allocations()
     return templates.TemplateResponse(
         request,
         "settings.html",
-        {
-            "active": "settings",
-            "settings": trading_settings,
-            "bybit_spot_fee": _fee_schedule(
-                fee_schedules,
-                Exchange.BYBIT,
-                MarketType.SPOT,
-            ),
-            "bybit_futures_fee": _fee_schedule(
-                fee_schedules,
-                Exchange.BYBIT,
-                MarketType.PERPETUAL,
-            ),
-            "message": None,
-            "error": None,
-        },
+        _settings_context(
+            trading_settings,
+            fee_schedules=fee_schedules,
+            allocations=allocations,
+            message=None,
+            error=None,
+        ),
     )
 
 
 @router.post("/settings", response_class=HTMLResponse)
 async def update_settings(
     request: Request,
-    total_capital: str = Form(...),
-    spot_budget: str = Form(...),
-    futures_margin_budget: str = Form(...),
+    binance_spot_capital: str = Form(...),
+    binance_futures_capital: str = Form(...),
+    bybit_spot_capital: str = Form(...),
+    bybit_futures_capital: str = Form(...),
     futures_leverage: str = Form(...),
-    quote_asset: str = Form(...),
-    spot_maker_base_fee: str = Form(...),
-    spot_taker_base_fee: str = Form(...),
-    futures_maker_base_fee: str = Form(...),
-    futures_taker_base_fee: str = Form(...),
-    fee_discount: str = Form(...),
+    default_execution_mode: str = Form(ExecutionMode.TAKER.value),
+    binance_spot_maker_fee: str = Form(...),
+    binance_spot_taker_fee: str = Form(...),
+    binance_futures_maker_fee: str = Form(...),
+    binance_futures_taker_fee: str = Form(...),
+    bybit_spot_maker_fee: str = Form(...),
+    bybit_spot_taker_fee: str = Form(...),
+    bybit_futures_maker_fee: str = Form(...),
+    bybit_futures_taker_fee: str = Form(...),
     exit_negative_events_threshold: str = Form("3"),
     exit_min_positive_persistence: str = Form("50"),
     exit_short_window_events: str = Form("3"),
@@ -1314,36 +1616,53 @@ async def update_settings(
     candidate_max_current_negative_rate: str = Form("-0.01"),
     candidate_require_good_data_quality: str = Form("1"),
     candidate_bootstrap_history_days: str = Form("30"),
-    bybit_spot_maker_fee: str = Form("0"),
-    bybit_spot_taker_fee: str = Form("0"),
-    bybit_spot_discount: str = Form("0"),
-    bybit_spot_rebate: str = Form(""),
-    bybit_spot_fee_reviewed: str | None = Form(None),
-    bybit_futures_maker_fee: str = Form("0"),
-    bybit_futures_taker_fee: str = Form("0"),
-    bybit_futures_discount: str = Form("0"),
-    bybit_futures_rebate: str = Form(""),
-    bybit_futures_fee_reviewed: str | None = Form(None),
 ) -> Response:
     services = _services(request)
     current_settings = await services.settings_repo.get()
+    fee_repo = FeeScheduleRepository(services.db)
+    allocation_repo = CapitalAllocationRepository(services.db)
+    current_fee_schedules = await fee_repo.list_schedules()
+    current_allocations = await allocation_repo.list_allocations()
+    response_fee_schedules = current_fee_schedules
+    response_allocations = current_allocations
     message = None
     error = None
     status_code = 200
     try:
         settings_service = SettingsService()
+        binance_spot = _parse_non_negative_decimal(
+            binance_spot_capital,
+            "Binance Spot capital",
+        )
+        binance_futures = _parse_non_negative_decimal(
+            binance_futures_capital,
+            "Binance Futures capital",
+        )
+        bybit_spot = _parse_non_negative_decimal(
+            bybit_spot_capital,
+            "Bybit Spot capital",
+        )
+        bybit_futures = _parse_non_negative_decimal(
+            bybit_futures_capital,
+            "Bybit Futures capital",
+        )
+        spot_capital_total = binance_spot + bybit_spot
+        futures_capital_total = binance_futures + bybit_futures
+        total_capital = spot_capital_total + futures_capital_total
+        if total_capital <= 0:
+            raise SettingsValidationError("Total capital must be positive.")
         next_settings = settings_service.build_settings(
-            total_capital=total_capital,
-            spot_budget=spot_budget,
-            futures_margin_budget=futures_margin_budget,
+            total_capital=settings_format_decimal(total_capital),
+            spot_budget=settings_format_decimal(spot_capital_total),
+            futures_margin_budget=settings_format_decimal(futures_capital_total),
             futures_leverage=futures_leverage,
-            quote_asset=quote_asset,
-            spot_maker_base_fee_percent=spot_maker_base_fee,
-            spot_taker_base_fee_percent=spot_taker_base_fee,
-            futures_maker_base_fee_percent=futures_maker_base_fee,
-            futures_taker_base_fee_percent=futures_taker_base_fee,
-            fee_discount_percent=fee_discount,
-            default_execution_mode=current_settings.default_execution_mode.value,
+            quote_asset="USDT",
+            spot_maker_base_fee_percent=binance_spot_maker_fee,
+            spot_taker_base_fee_percent=binance_spot_taker_fee,
+            futures_maker_base_fee_percent=binance_futures_maker_fee,
+            futures_taker_base_fee_percent=binance_futures_taker_fee,
+            fee_discount_percent="0",
+            default_execution_mode=default_execution_mode,
             exit_negative_events_threshold=exit_negative_events_threshold,
             exit_min_positive_persistence_percent=exit_min_positive_persistence,
             exit_short_window_events=exit_short_window_events,
@@ -1360,85 +1679,79 @@ async def update_settings(
             candidate_require_good_data_quality=_checkbox(candidate_require_good_data_quality),
             candidate_bootstrap_history_days=candidate_bootstrap_history_days,
         )
-        bybit_spot_schedule = FeeSchedule(
-            execution_broker=ExecutionBroker.TIGER,
-            exchange=Exchange.BYBIT,
-            market_type=MarketType.SPOT,
-            maker_base_fee=settings_service.percent_to_fraction(
-                bybit_spot_maker_fee,
-                "Bybit Spot maker fee",
-            ),
-            taker_base_fee=settings_service.percent_to_fraction(
-                bybit_spot_taker_fee,
-                "Bybit Spot taker fee",
-            ),
-            discount_rate=settings_service.percent_to_fraction(
-                bybit_spot_discount,
-                "Bybit Spot fee discount",
-            ),
-            rebate_rate=_optional_percent(
+        response_fee_schedules = (
+            _manual_fee_schedule(
                 settings_service,
-                bybit_spot_rebate,
-                "Bybit Spot rebate",
+                current_fee_schedules,
+                exchange=Exchange.BINANCE,
+                market_type=MarketType.SPOT,
+                maker_fee_percent=binance_spot_maker_fee,
+                taker_fee_percent=binance_spot_taker_fee,
             ),
-            fee_review_required=bybit_spot_fee_reviewed is None,
+            _manual_fee_schedule(
+                settings_service,
+                current_fee_schedules,
+                exchange=Exchange.BINANCE,
+                market_type=MarketType.PERPETUAL,
+                maker_fee_percent=binance_futures_maker_fee,
+                taker_fee_percent=binance_futures_taker_fee,
+            ),
+            _manual_fee_schedule(
+                settings_service,
+                current_fee_schedules,
+                exchange=Exchange.BYBIT,
+                market_type=MarketType.SPOT,
+                maker_fee_percent=bybit_spot_maker_fee,
+                taker_fee_percent=bybit_spot_taker_fee,
+            ),
+            _manual_fee_schedule(
+                settings_service,
+                current_fee_schedules,
+                exchange=Exchange.BYBIT,
+                market_type=MarketType.PERPETUAL,
+                maker_fee_percent=bybit_futures_maker_fee,
+                taker_fee_percent=bybit_futures_taker_fee,
+            ),
         )
-        bybit_futures_schedule = FeeSchedule(
-            execution_broker=ExecutionBroker.TIGER,
-            exchange=Exchange.BYBIT,
-            market_type=MarketType.PERPETUAL,
-            maker_base_fee=settings_service.percent_to_fraction(
-                bybit_futures_maker_fee,
-                "Bybit Futures maker fee",
+        selected_leverage = next_settings.futures_leverage
+        response_allocations = (
+            _manual_allocation(
+                Exchange.BINANCE,
+                spot_capital=binance_spot,
+                futures_capital=binance_futures,
+                leverage=selected_leverage,
             ),
-            taker_base_fee=settings_service.percent_to_fraction(
-                bybit_futures_taker_fee,
-                "Bybit Futures taker fee",
+            _manual_allocation(
+                Exchange.BYBIT,
+                spot_capital=bybit_spot,
+                futures_capital=bybit_futures,
+                leverage=selected_leverage,
             ),
-            discount_rate=settings_service.percent_to_fraction(
-                bybit_futures_discount,
-                "Bybit Futures fee discount",
-            ),
-            rebate_rate=_optional_percent(
-                settings_service,
-                bybit_futures_rebate,
-                "Bybit Futures rebate",
-            ),
-            fee_review_required=bybit_futures_fee_reviewed is None,
         )
         await services.settings_repo.update(next_settings)
-        fee_repo = FeeScheduleRepository(services.db)
-        await fee_repo.update_schedule(bybit_spot_schedule)
-        await fee_repo.update_schedule(bybit_futures_schedule)
+        for schedule in response_fee_schedules:
+            await fee_repo.update_schedule(schedule)
+        for allocation in response_allocations:
+            await allocation_repo.update_allocation(allocation)
         current_settings = next_settings
         message = "Настройки сохранены."
-    except SettingsValidationError as exc:
+    except (SettingsValidationError, ValueError) as exc:
         error = str(exc)
         status_code = 400
 
     if not _is_htmx(request) and error is None:
         return RedirectResponse("/settings", status_code=303)
     template = "partials/settings_form.html" if _is_htmx(request) else "settings.html"
-    fee_schedules = await FeeScheduleRepository(services.db).list_schedules()
     return templates.TemplateResponse(
         request,
         template,
-        {
-            "active": "settings",
-            "settings": current_settings,
-            "bybit_spot_fee": _fee_schedule(
-                fee_schedules,
-                Exchange.BYBIT,
-                MarketType.SPOT,
-            ),
-            "bybit_futures_fee": _fee_schedule(
-                fee_schedules,
-                Exchange.BYBIT,
-                MarketType.PERPETUAL,
-            ),
-            "message": message,
-            "error": error,
-        },
+        _settings_context(
+            current_settings,
+            fee_schedules=response_fee_schedules,
+            allocations=response_allocations,
+            message=message,
+            error=error,
+        ),
         status_code=status_code,
     )
 
@@ -1471,6 +1784,16 @@ async def _symbols_partial(
         filter_name="eligible",
         sort="score",
         direction="desc",
+        offset=0,
+        limit=DEFAULT_PAGE_SIZE,
+    )
+    total = await FundingCandidateRepository(services.db).count_candidates(
+        statuses=(CandidateStatus.FUNDING_ELIGIBLE, CandidateStatus.READY_FOR_ANALYSIS)
+    )
+    pagination = build_pagination(
+        page=1,
+        total_items=total,
+        query={"search": "", "filter": "eligible", "sort": "score", "direction": "desc"},
     )
     return templates.TemplateResponse(
         request,
@@ -1479,11 +1802,14 @@ async def _symbols_partial(
             "active": "symbols",
             "candidates": candidates,
             "candidate_summary": await FundingCandidateRepository(services.db).status_summary(),
+            "settings": settings,
             "quote_asset": settings.quote_asset,
             "search": "",
             "filter_name": "eligible",
             "sort": "score",
             "direction": "desc",
+            "pagination": pagination,
+            "page_size": DEFAULT_PAGE_SIZE,
             "message": message,
             "error": error,
         },
@@ -1497,29 +1823,34 @@ async def _candidate_rows(
     filter_name: str,
     sort: str,
     direction: str,
+    offset: int,
+    limit: int,
 ) -> tuple[object, ...]:
-    show_rejected = filter_name in {"all", "rejected"}
-    rows = await FundingCandidateRepository(services.db).list_candidates(
-        show_rejected=show_rejected,
+    statuses, show_all = _candidate_filter(filter_name)
+    return await FundingCandidateRepository(services.db).list_candidates(
+        show_rejected=show_all,
+        statuses=statuses,
+        search=search,
         sort=sort,
         direction=direction,
-        limit=500,
+        limit=limit,
+        offset=offset,
     )
-    normalized_search = search.strip().upper()
-    if normalized_search:
-        rows = tuple(item for item in rows if normalized_search in item.base_asset)
+
+
+def _candidate_filter(
+    filter_name: str,
+) -> tuple[tuple[CandidateStatus, ...] | None, bool]:
     if filter_name == "rejected":
-        return tuple(item for item in rows if item.status == CandidateStatus.REJECTED)
+        return (CandidateStatus.REJECTED,), False
     if filter_name == "ready":
-        return tuple(item for item in rows if item.status == CandidateStatus.READY_FOR_ANALYSIS)
-    if filter_name == "eligible":
-        return tuple(
-            item
-            for item in rows
-            if item.status
-            in {CandidateStatus.FUNDING_ELIGIBLE, CandidateStatus.READY_FOR_ANALYSIS}
-        )
-    return rows
+        return (CandidateStatus.READY_FOR_ANALYSIS,), False
+    if filter_name == "all":
+        return None, True
+    return (
+        (CandidateStatus.FUNDING_ELIGIBLE, CandidateStatus.READY_FOR_ANALYSIS),
+        False,
+    )
 
 
 def _candidate_discovery_service(services: WebServices) -> FundingCandidateDiscoveryService:
@@ -1551,6 +1882,26 @@ def _candidate_discovery_service(services: WebServices) -> FundingCandidateDisco
     )
 
 
+def _opportunity_service(services: WebServices) -> OpportunityRankingService:
+    if services.exchange_registry is None:
+        raise FundingTerminalError("Exchange registry недоступен.")
+    return OpportunityRankingService(
+        settings=services.settings,
+        registry=services.exchange_registry,
+        settings_repo=services.settings_repo,
+        candidates=FundingCandidateRepository(services.db),
+        instruments=ExchangeInstrumentRepository(services.db),
+        routes=StrategyRouteRepository(services.db),
+        fee_schedules=FeeScheduleRepository(services.db),
+        capital_allocations=CapitalAllocationRepository(services.db),
+        market_quotes=MarketQuoteRepository(services.db),
+        route_markets=RouteMarketSnapshotRepository(services.db),
+        funding_statistics=FundingStatisticsRepository(services.db),
+        funding_sync=FundingSyncRepository(services.db),
+        opportunities=OpportunityRepository(services.db),
+    )
+
+
 def _status(ok: bool) -> str:
     return "ok" if ok else "error"
 
@@ -1570,12 +1921,38 @@ def _parse_exchange(*, exchange_value: str | None) -> Exchange | None:
         return None
 
 
+def _parse_opportunity_status(value: str | None) -> OpportunityStatus | None:
+    if not value:
+        return None
+    try:
+        return OpportunityStatus(value.upper())
+    except ValueError:
+        return None
+
+
+def _parse_optional_decimal(value: str | None) -> Decimal | None:
+    if not value or not value.strip():
+        return None
+    try:
+        parsed = Decimal(value.strip())
+    except (InvalidOperation, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _parse_optional_percent(value: str | None) -> Decimal | None:
+    parsed = _parse_optional_decimal(value)
+    return parsed / Decimal("100") if parsed is not None else None
+
+
 async def _funding_context(
     request: Request,
     *,
     sort: str = "stability",
     direction: str = "desc",
     exchange: str = "",
+    page: int = 1,
+    observations_page: int = 1,
     result: object | None = None,
     error: str | None = None,
 ) -> dict[str, object]:
@@ -1589,19 +1966,50 @@ async def _funding_context(
     parsed_exchange = _parse_exchange(exchange_value=exchange)
     exchange_filter = (parsed_exchange,) if parsed_exchange else None
     summary = await report.status_summary(exchanges=exchange_filter)
+    total_rows = await report.table_count(exchange=parsed_exchange)
+    pagination = build_pagination(
+        page=page,
+        total_items=total_rows,
+        query={
+            "sort": sort,
+            "direction": direction,
+            "exchange": exchange,
+            "observations_page": str(observations_page),
+        },
+    )
     rows = await report.table_rows(
         window_days=14,
         sort=sort,
         direction=direction,
-        limit=200,
+        limit=pagination.page_size,
+        offset=pagination.offset,
         exchange=parsed_exchange,
     )
-    observations = await FundingSettlementObservationRepository(services.db).list_recent(limit=50)
+    observation_repo = FundingSettlementObservationRepository(services.db)
+    total_observations = await observation_repo.count_recent()
+    observations_pagination = build_pagination(
+        page=observations_page,
+        total_items=total_observations,
+        query={
+            "sort": sort,
+            "direction": direction,
+            "exchange": exchange,
+            "page": str(page),
+        },
+        page_param="observations_page",
+    )
+    observations = await observation_repo.list_recent(
+        limit=observations_pagination.page_size,
+        offset=observations_pagination.offset,
+    )
     return {
         "active": "funding",
         "summary": summary,
         "rows": rows,
         "observations": observations,
+        "pagination": pagination,
+        "observations_pagination": observations_pagination,
+        "page_size": DEFAULT_PAGE_SIZE,
         "settings": settings,
         "quote_asset": settings.quote_asset,
         "sort": sort,

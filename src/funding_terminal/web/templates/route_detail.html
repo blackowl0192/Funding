@@ -44,6 +44,75 @@
   </div>
 </section>
 
+<section class="panel">
+  <div class="section-header">
+    <h2>Оценка сделки</h2>
+    <span class="muted">Base funding + basis unchanged, аналитический рейтинг</span>
+  </div>
+  {% if opportunity %}
+    {% if opportunity_is_stale %}
+      <div class="alert error">Оценка устарела. Обновите возможности на странице "Маршруты".</div>
+    {% endif %}
+    <section class="summary-strip">
+      <div>
+        <span>Opportunity Score</span>
+        <strong class="mono">{{ opportunity.opportunity_score|score }}</strong>
+      </div>
+      <div>
+        <span>Статус</span>
+        <strong>{{ opportunity.opportunity_status|status_ru }}</strong>
+      </div>
+      <div>
+        <span>Expected 7d Net Result</span>
+        <strong class="mono {% if opportunity.expected_net_result and opportunity.expected_net_result > 0 %}positive{% elif opportunity.expected_net_result and opportunity.expected_net_result < 0 %}negative{% endif %}">
+          {{ opportunity.expected_net_result|money }}
+        </strong>
+      </div>
+      <div>
+        <span>Return on Used Capital</span>
+        <strong class="mono">{{ opportunity.return_on_used_capital|rate }}</strong>
+      </div>
+      <div>
+        <span>Funding Score</span>
+        <strong class="mono">{{ opportunity.funding_score|score }}</strong>
+      </div>
+      <div>
+        <span>Break-even</span>
+        <strong class="mono">{{ opportunity.break_even_days|days }}</strong>
+      </div>
+    </section>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Метрика</th>
+            <th>Значение</th>
+            <th>Компонент score</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>Исполнимый базис</td><td class="mono">{{ opportunity.executable_basis|rate }}</td><td class="mono">{{ opportunity.score_components.execution_quality|score }}</td></tr>
+          <tr><td>Spot slippage</td><td class="mono">{{ opportunity.spot_slippage|rate }}</td><td class="mono" rowspan="2">{{ opportunity.score_components.liquidity_quality|score }}</td></tr>
+          <tr><td>Futures slippage</td><td class="mono">{{ opportunity.futures_slippage|rate }}</td></tr>
+          <tr><td>Hedge mismatch</td><td class="mono">{{ opportunity.hedge_mismatch|rate }}</td><td class="mono">{{ opportunity.score_components.hedge_quality|score }}</td></tr>
+          <tr><td>Net economics</td><td class="mono">{{ opportunity.expected_net_result|money }}</td><td class="mono">{{ opportunity.score_components.net_economics|score }}</td></tr>
+          <tr><td>Funding quality</td><td class="mono">{{ opportunity.funding_reliability|status_ru }}</td><td class="mono">{{ opportunity.score_components.funding_quality|score }}</td></tr>
+          <tr><td>Evaluated at</td><td class="mono">{{ opportunity.evaluated_at|utc }}</td><td>-</td></tr>
+        </tbody>
+      </table>
+    </div>
+    {% if opportunity.reason_codes %}
+      <ul class="assumption-list">
+        {% for reason in opportunity.reason_codes %}
+          <li>{{ reason|status_ru }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  {% else %}
+    <div class="empty-state">Возможность для этого маршрута ещё не рассчитана.</div>
+  {% endif %}
+</section>
+
 {% if funding_assessment_error %}
   <div class="alert error">{{ funding_assessment_error }}</div>
 {% endif %}
@@ -352,13 +421,13 @@
         <tr><td>Комиссии</td><td>Futures entry fee</td><td class="mono">{{ econ.futures_entry_fee|money }}</td></tr>
         <tr><td>Комиссии</td><td>Spot exit fee estimate</td><td class="mono">{{ econ.spot_exit_fee|money }}</td></tr>
         <tr><td>Комиссии</td><td>Futures exit fee estimate</td><td class="mono">{{ econ.futures_exit_fee|money }}</td></tr>
-        <tr><td>Итог</td><td>Expected net result</td><td class="mono">{{ econ.net_result|money }}</td></tr>
-        <tr><td>Итог</td><td>Return on used capital</td><td class="mono">{{ econ.return_on_used_capital|rate }}</td></tr>
-        <tr><td>Итог</td><td>Return on total capital</td><td class="mono">{{ econ.return_on_total_capital|rate }}</td></tr>
+        <tr><td>Итог</td><td>Ожидаемый итог</td><td class="mono">{{ econ.net_result|money }}</td></tr>
+        <tr><td>Итог</td><td>Доходность на использованный капитал</td><td class="mono">{{ econ.return_on_used_capital|rate }}</td></tr>
+        <tr><td>Итог</td><td>Доходность на общий капитал</td><td class="mono">{{ econ.return_on_total_capital|rate }}</td></tr>
         <tr><td>Итог</td><td>Доходность funding</td><td class="mono">{{ econ.funding_yield_rate|rate }}</td></tr>
         <tr><td>Итог</td><td>Fee drag</td><td class="mono">{{ econ.fee_drag_rate|rate }}</td></tr>
         <tr><td>Итог</td><td>Basis contribution</td><td class="mono">{{ econ.basis_contribution_rate|rate }}</td></tr>
-        <tr><td>Итог</td><td>Break-even, дней</td><td class="mono">{{ econ.break_even_days|decimal if econ.break_even_days is not none else "-" }}</td></tr>
+        <tr><td>Итог</td><td>Break-even</td><td class="mono">{{ econ.break_even_days|days if econ.break_even_days is not none else "-" }}</td></tr>
       </tbody>
     </table>
   </div>
@@ -378,14 +447,14 @@
           <th>Basis PnL</th>
           <th>Комиссии</th>
           <th>Итог</th>
-          <th>Return on used capital</th>
+          <th>Доходность на использованный капитал</th>
           <th>Статус</th>
         </tr>
       </thead>
       <tbody>
         {% for item in economics.economics.comparison %}
           <tr>
-            <td>{{ item.holding_days|decimal }} дн.</td>
+            <td>{{ item.holding_days|days }}</td>
             <td class="mono">{{ item.funding_income|money }}</td>
             <td class="mono">{{ item.basis_pnl|money }}</td>
             <td class="mono">{{ item.total_fees|money }}</td>
@@ -420,7 +489,7 @@
     <strong>{{ result.status|status_ru }}</strong>
   </div>
   <div>
-    <span>Net spot qty</span>
+    <span>Spot qty после комиссии</span>
     <strong>{{ result.net_spot_base_quantity|price }}</strong>
   </div>
   <div>
@@ -478,6 +547,7 @@
         <tr><td>CAPITAL</td><td>Total capital used</td><td class="mono">{{ result.total_capital_used|money }}</td></tr>
         <tr><td>CAPITAL</td><td>Spot free capital</td><td class="mono">{{ result.spot_free_capital|money }}</td></tr>
         <tr><td>CAPITAL</td><td>Futures free capital</td><td class="mono">{{ result.futures_free_capital|money }}</td></tr>
+        <tr><td>CAPITAL</td><td>Ограничение размера позиции</td><td>{{ result.capital_bottleneck|status_ru }}</td></tr>
         <tr><td>CAPITAL</td><td>Полностью fillable</td><td>{{ result.fully_fillable|yes_no_ru }}</td></tr>
       </tbody>
     </table>

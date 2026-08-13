@@ -15,7 +15,7 @@ def test_default_settings_use_new_capital_and_fee_model() -> None:
     assert settings.futures_leverage == 1
     assert settings.spot_maker_base_fee == Decimal("0.001")
     assert settings.futures_taker_base_fee == Decimal("0.0005")
-    assert settings.fee_discount_rate == Decimal("0.45")
+    assert settings.fee_discount_rate == Decimal("0")
     assert settings.exit_negative_events_threshold == 3
     assert settings.exit_min_positive_persistence == Decimal("0.50")
     assert settings.exit_short_window_events == 3
@@ -85,20 +85,20 @@ def test_invalid_capital_inputs(
         _build(total=total, spot=spot, futures_margin=futures_margin, leverage=leverage)
 
 
-def test_effective_fees_from_base_and_discount() -> None:
+def test_effective_fees_equal_configured_final_fees() -> None:
     settings = _build()
-    assert settings.effective_spot_maker_fee == Decimal("0.00055")
-    assert settings.effective_spot_taker_fee == Decimal("0.00055")
-    assert settings.effective_futures_maker_fee == Decimal("0.000110")
-    assert settings.effective_futures_taker_fee == Decimal("0.000275")
+    assert settings.effective_spot_maker_fee == Decimal("0.001")
+    assert settings.effective_spot_taker_fee == Decimal("0.001")
+    assert settings.effective_futures_maker_fee == Decimal("0.0002")
+    assert settings.effective_futures_taker_fee == Decimal("0.0005")
 
 
 def test_build_settings_defaults_execution_mode_to_taker() -> None:
     assert _build().default_execution_mode == ExecutionMode.TAKER
 
 
-def test_zero_discount_keeps_effective_equal_to_base() -> None:
-    settings = _build(discount="0")
+def test_legacy_discount_does_not_change_effective_fees() -> None:
+    settings = _build(discount="45")
     assert settings.effective_spot_maker_fee == settings.spot_maker_base_fee
     assert settings.effective_futures_taker_fee == settings.futures_taker_base_fee
 
@@ -109,7 +109,7 @@ def test_invalid_discount(discount: str) -> None:
         _build(discount=discount)
 
 
-@pytest.mark.parametrize("fee", ["-0.1", "100", "NaN", "Infinity"])
+@pytest.mark.parametrize("fee", ["-0.1", "10", "NaN", "Infinity"])
 def test_invalid_base_fee(fee: str) -> None:
     with pytest.raises(SettingsValidationError):
         _build(spot_maker_fee=fee)
@@ -196,7 +196,7 @@ def _build(
     spot_taker_fee: str = "0.1",
     futures_maker_fee: str = "0.02",
     futures_taker_fee: str = "0.05",
-    discount: str = "45",
+    discount: str = "0",
     exit_negative_events_threshold: str = "3",
     exit_min_positive_persistence: str = "50",
     exit_short_window_events: str = "3",

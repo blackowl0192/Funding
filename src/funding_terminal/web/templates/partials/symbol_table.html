@@ -6,67 +6,83 @@
     <div class="alert error">{{ error }}</div>
   {% endif %}
 
+  {% set rejected_view = filter_name == "rejected" %}
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
           <th>Монета</th>
-          <th>Лучшая площадка фьючерсов</th>
-          <th>Текущий фандинг</th>
-          <th>Средний фандинг 14д</th>
-          <th>Медиана 14д</th>
-          <th>Положительных выплат</th>
-          <th>Стабильность</th>
-          <th>Тренд</th>
-          <th>Оценка фандинга</th>
-          <th>Надежность</th>
-          <th>Доступных маршрутов</th>
-          <th>Готовых маршрутов</th>
-          <th>Статус</th>
-          <th>Причина</th>
-          <th>Последнее обновление</th>
-          <th></th>
+          {% if rejected_view %}
+            <th>Причина</th>
+            <th>Фактическое значение</th>
+            <th>Требование</th>
+            <th>Последнее обновление</th>
+          {% else %}
+            <th>Лучшая биржа фьючерсов</th>
+            <th>Текущий фандинг</th>
+            <th>Средний 14д</th>
+            <th>Медиана 14д</th>
+            <th>Положительных выплат</th>
+            <th>Стабильность</th>
+            <th title="Оценка устойчивости положительного фандинга по истории.">Надёжность</th>
+            <th title="Рейтинг качества истории фандинга. Это не оценка прибыльности сделки.">Оценка фандинга</th>
+            <th>Доступных маршрутов</th>
+            <th>Готовых маршрутов</th>
+            <th>Статус</th>
+            <th>Последнее обновление</th>
+            <th></th>
+          {% endif %}
         </tr>
       </thead>
       <tbody>
         {% for candidate in candidates %}
           <tr>
             <td class="mono">{{ candidate.base_asset }}</td>
-            <td>
-              {% if candidate.best_futures_exchange %}
-                <span class="badge status">{{ candidate.best_futures_exchange.value }}</span>
-                <div class="muted small-value">{{ candidate.best_futures_symbol }}</div>
-              {% else %}
-                -
-              {% endif %}
-            </td>
-            <td class="mono {% if candidate.current_funding_rate and candidate.current_funding_rate > 0 %}positive{% elif candidate.current_funding_rate and candidate.current_funding_rate < 0 %}negative{% endif %}">
-              {{ candidate.current_funding_rate|rate }}
-            </td>
-            <td class="mono">{{ candidate.mean_funding_rate|rate }}</td>
-            <td class="mono">{{ candidate.median_funding_rate|rate }}</td>
-            <td class="mono">{{ candidate.positive_ratio|ratio }}</td>
-            <td class="mono">{{ candidate.stability_score|decimal if candidate.stability_score is not none else "-" }}</td>
-            <td>{{ candidate.trend|status_ru if candidate.trend else "-" }}</td>
-            <td class="mono"><strong>{{ candidate.funding_score|decimal }}</strong></td>
-            <td>{{ candidate.reliability|status_ru }}</td>
-            <td class="mono">{{ candidate.available_routes_count }}</td>
-            <td class="mono">{{ candidate.analysis_ready_routes_count }}</td>
-            <td>{{ candidate.status|status_ru }}</td>
-            <td class="reason">{{ candidate.rejection_reason|status_ru if candidate.rejection_reason else "-" }}</td>
-            <td class="small-value">{{ candidate.evaluated_at|utc }}</td>
-            <td>
-              {% if candidate.status.value != "REJECTED" %}
+            {% if rejected_view %}
+              <td class="reason">{{ candidate.rejection_reason|status_ru if candidate.rejection_reason else "Отклонено" }}</td>
+              <td class="mono">{{ candidate|rejection_fact(settings) }}</td>
+              <td>{{ candidate|rejection_requirement(settings) }}</td>
+              <td class="small-value">{{ candidate.evaluated_at|utc }}</td>
+            {% else %}
+              <td>
+                {% if candidate.best_futures_exchange %}
+                  <span class="badge status">{{ candidate.best_futures_exchange.value }}</span>
+                  <div class="muted small-value">{{ candidate.best_futures_symbol }}</div>
+                {% else %}
+                  -
+                {% endif %}
+              </td>
+              <td class="mono {% if candidate.current_funding_rate and candidate.current_funding_rate > 0 %}positive{% elif candidate.current_funding_rate and candidate.current_funding_rate < 0 %}negative{% endif %}">
+                {{ candidate.current_funding_rate|rate }}
+              </td>
+              <td class="mono">{{ candidate.mean_funding_rate|rate }}</td>
+              <td class="mono">{{ candidate.median_funding_rate|rate }}</td>
+              <td class="mono">{{ candidate.positive_ratio|ratio }}</td>
+              <td class="mono">{{ candidate.stability_score|score if candidate.stability_score is not none else "-" }}</td>
+              <td>{{ candidate.reliability|status_ru }}</td>
+              <td class="mono"><strong>{{ candidate.funding_score|score }}</strong></td>
+              <td class="mono">{{ candidate.available_routes_count }}</td>
+              <td class="mono">{{ candidate.analysis_ready_routes_count }}</td>
+              <td>{{ candidate.status|status_ru }}</td>
+              <td class="small-value">{{ candidate.evaluated_at|utc }}</td>
+              <td>
                 <a class="button secondary" href="/funding/{{ candidate.base_asset }}{% if candidate.best_futures_exchange %}?exchange={{ candidate.best_futures_exchange.value }}{% endif %}">Фандинг</a>
-              {% endif %}
-            </td>
+              </td>
+            {% endif %}
           </tr>
         {% else %}
           <tr>
-            <td colspan="16" class="empty-state">Кандидаты еще не обновлены.</td>
+            <td colspan="{% if rejected_view %}5{% else %}14{% endif %}" class="empty-state">
+              {% if rejected_view %}
+                Отклонённых кандидатов по текущему фильтру нет.
+              {% else %}
+                Кандидаты пока не рассчитаны. Нажмите "Обновить кандидатов".
+              {% endif %}
+            </td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  {% include "partials/pagination.html" %}
 </section>

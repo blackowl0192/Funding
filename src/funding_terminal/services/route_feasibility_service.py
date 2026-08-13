@@ -45,9 +45,7 @@ def planning_feasibility_status(
     if (
         spot_allocation is None
         or futures_allocation is None
-        or spot_allocation.available_capital_usdt <= 0
-        or spot_allocation.spot_budget_limit <= 0
-        or futures_allocation.available_capital_usdt - futures_allocation.reserve_usdt <= 0
+        or spot_allocation.spot_capital_usdt <= 0
         or futures_allocation.futures_margin_budget_limit <= 0
     ):
         return PlanningFeasibilityStatus.CAPITAL_NOT_CONFIGURED

@@ -197,7 +197,7 @@ button.htmx-request {
 }
 
 .narrow {
-  max-width: 720px;
+  max-width: 980px;
 }
 
 .summary-strip {
@@ -285,40 +285,6 @@ button.htmx-request {
   font-weight: 700;
 }
 
-.upload-form {
-  display: grid;
-  gap: 14px;
-}
-
-.drop-zone {
-  display: grid;
-  place-items: center;
-  min-height: 150px;
-  border: 1px dashed var(--line);
-  background: #121414;
-  cursor: pointer;
-}
-
-.drop-zone.dragover {
-  border-color: var(--cyan);
-  background: #162021;
-}
-
-.drop-zone input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.drop-title {
-  font-size: 18px;
-  font-weight: 750;
-}
-
-.drop-subtitle {
-  color: var(--muted);
-}
-
 .settings-form,
 .filters {
   display: grid;
@@ -337,6 +303,18 @@ button.htmx-request {
   font-size: 16px;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+.settings-section h3 {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.helper-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .form-grid,
@@ -410,13 +388,13 @@ select {
 
 .filters {
   display: grid;
-  grid-template-columns: 1.5fr repeat(3, 1fr) auto;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   align-items: end;
 }
 
 .funding-filters {
-  grid-template-columns: 220px 180px 180px auto;
-  max-width: 780px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  max-width: none;
 }
 
 .economics-filters {
@@ -508,8 +486,20 @@ tr:hover td {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 14px;
   margin-top: 14px;
   color: var(--muted);
+}
+
+.pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.disabled-link {
+  opacity: 0.45;
+  pointer-events: none;
 }
 
 .section-header {
@@ -523,6 +513,16 @@ tr:hover td {
 .section-header h2 {
   margin: 0;
   font-size: 18px;
+}
+
+.workflow-list {
+  margin: 0;
+  padding-left: 22px;
+  color: var(--muted);
+}
+
+.workflow-list li + li {
+  margin-top: 6px;
 }
 
 .funding-chart {

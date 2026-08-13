@@ -97,7 +97,7 @@
             <td>{{ stats.positive_ratio|ratio if stats else "-" }}</td>
             <td>{{ stats.current_positive_streak|streak(stats.funding_interval_hours) if stats else "-" }}</td>
             <td>{{ stats.cumulative_rate|rate if stats else "-" }}</td>
-            <td>{{ stats.stability_score if stats else "-" }}</td>
+            <td>{{ stats.stability_score|score if stats else "-" }}</td>
             <td>{{ stats30.estimated_30d_rate|rate if stats30 else "-" }}</td>
             <td>
               {% if stats %}
@@ -126,6 +126,7 @@
       </tbody>
     </table>
   </div>
+  {% include "partials/pagination.html" %}
 
   <section class="panel">
     <div class="section-header">
@@ -170,5 +171,9 @@
         </tbody>
       </table>
     </div>
+    {% set funding_rows_pagination = pagination %}
+    {% set pagination = observations_pagination %}
+    {% include "partials/pagination.html" %}
+    {% set pagination = funding_rows_pagination %}
   </section>
 </section>

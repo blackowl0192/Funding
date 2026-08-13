@@ -6,6 +6,8 @@ from funding_terminal.domain.enums import ExecutionMode
 from funding_terminal.domain.errors import SettingsValidationError
 from funding_terminal.domain.models import TradingSettings
 
+MAX_CONFIGURED_FEE_RATE = Decimal("0.01")
+
 DEFAULT_TRADING_SETTINGS = TradingSettings(
     total_capital=Decimal("4000"),
     spot_budget=Decimal("2000"),
@@ -16,7 +18,7 @@ DEFAULT_TRADING_SETTINGS = TradingSettings(
     spot_taker_base_fee=Decimal("0.001"),
     futures_maker_base_fee=Decimal("0.0002"),
     futures_taker_base_fee=Decimal("0.0005"),
-    fee_discount_rate=Decimal("0.45"),
+    fee_discount_rate=Decimal("0"),
     default_execution_mode=ExecutionMode.TAKER,
     exit_negative_events_threshold=3,
     exit_min_positive_persistence=Decimal("0.50"),
@@ -49,7 +51,7 @@ class SettingsService:
         spot_taker_base_fee_percent: str,
         futures_maker_base_fee_percent: str,
         futures_taker_base_fee_percent: str,
-        fee_discount_percent: str,
+        fee_discount_percent: str = "0",
         default_execution_mode: str = ExecutionMode.TAKER.value,
         exit_negative_events_threshold: str = "3",
         exit_min_positive_persistence_percent: str = "50",
@@ -77,21 +79,21 @@ class SettingsService:
             ),
             futures_leverage=self._leverage(futures_leverage),
             quote_asset=quote_asset.strip().upper(),
-            spot_maker_base_fee=self.percent_to_fraction(
+            spot_maker_base_fee=self.fee_percent_to_fraction(
                 spot_maker_base_fee_percent,
-                "Spot maker base fee",
+                "Spot maker fee",
             ),
-            spot_taker_base_fee=self.percent_to_fraction(
+            spot_taker_base_fee=self.fee_percent_to_fraction(
                 spot_taker_base_fee_percent,
-                "Spot taker base fee",
+                "Spot taker fee",
             ),
-            futures_maker_base_fee=self.percent_to_fraction(
+            futures_maker_base_fee=self.fee_percent_to_fraction(
                 futures_maker_base_fee_percent,
-                "Futures maker base fee",
+                "Futures maker fee",
             ),
-            futures_taker_base_fee=self.percent_to_fraction(
+            futures_taker_base_fee=self.fee_percent_to_fraction(
                 futures_taker_base_fee_percent,
-                "Futures taker base fee",
+                "Futures taker fee",
             ),
             fee_discount_rate=self.percent_to_fraction(fee_discount_percent, "Fee discount"),
             default_execution_mode=mode,
@@ -174,9 +176,9 @@ class SettingsService:
             settings.futures_taker_base_fee,
         )
         if any(fee < 0 for fee in fees):
-            raise SettingsValidationError("Base fees cannot be negative.")
-        if any(fee >= Decimal("1") for fee in fees):
-            raise SettingsValidationError("Base fees must be less than 100%.")
+            raise SettingsValidationError("Configured fees cannot be negative.")
+        if any(fee > MAX_CONFIGURED_FEE_RATE for fee in fees):
+            raise SettingsValidationError("Configured fees must be 1% or lower.")
         if settings.fee_discount_rate < 0:
             raise SettingsValidationError("Fee discount cannot be negative.")
         if settings.fee_discount_rate >= Decimal("1"):
@@ -226,6 +228,12 @@ class SettingsService:
         if percent < 0:
             raise SettingsValidationError(f"{label} cannot be negative.")
         return percent / Decimal("100")
+
+    def fee_percent_to_fraction(self, value: str, label: str = "Fee") -> Decimal:
+        fee = self.percent_to_fraction(value, label)
+        if fee > MAX_CONFIGURED_FEE_RATE:
+            raise SettingsValidationError(f"{label} must be 1% or lower.")
+        return fee
 
     def signed_percent_to_fraction(self, value: str, label: str = "Rate") -> Decimal:
         return self._decimal(value, label) / Decimal("100")

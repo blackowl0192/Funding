@@ -84,6 +84,20 @@ async def test_tiger_binance_spot_fee_schedule_is_selected() -> None:
 
 
 @pytest.mark.asyncio
+async def test_legacy_discount_does_not_reduce_economics_fees() -> None:
+    computation = await _calculate(
+        fee_schedules=(
+            _spot_schedule(Decimal("0.001"), discount=Decimal("0.45")),
+            _futures_schedule(Decimal("0.0005"), discount=Decimal("0.45")),
+        )
+    )
+
+    expected_futures_fee = computation.sizing.result.futures_notional * Decimal("0.0005")
+    assert computation.economics.selected.spot_entry_fee == Decimal("1.000")
+    assert computation.economics.selected.futures_entry_fee == expected_futures_fee
+
+
+@pytest.mark.asyncio
 async def test_tiger_bybit_perpetual_fee_schedule_is_selected() -> None:
     computation = await _calculate(
         fee_schedules=(
@@ -384,6 +398,7 @@ def _spot_schedule(
     taker_fee: Decimal,
     *,
     broker=ExecutionBroker.TIGER,  # noqa: ANN001
+    discount: Decimal = Decimal("0"),
 ) -> FeeSchedule:
     return FeeSchedule(
         execution_broker=broker,
@@ -391,7 +406,7 @@ def _spot_schedule(
         market_type=MarketType.SPOT,
         maker_base_fee=taker_fee,
         taker_base_fee=taker_fee,
-        discount_rate=Decimal("0"),
+        discount_rate=discount,
         rebate_rate=None,
         fee_review_required=False,
     )
@@ -402,6 +417,7 @@ def _futures_schedule(
     *,
     broker=ExecutionBroker.TIGER,  # noqa: ANN001
     review_required: bool = False,
+    discount: Decimal = Decimal("0"),
 ) -> FeeSchedule:
     return FeeSchedule(
         execution_broker=broker,
@@ -409,7 +425,7 @@ def _futures_schedule(
         market_type=MarketType.PERPETUAL,
         maker_base_fee=taker_fee,
         taker_base_fee=taker_fee,
-        discount_rate=Decimal("0"),
+        discount_rate=discount,
         rebate_rate=None,
         fee_review_required=review_required,
     )

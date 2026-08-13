@@ -10,7 +10,10 @@ from funding_terminal.domain.routes import (
     ExchangeInstrumentRecord,
     FeeSchedule,
 )
-from funding_terminal.repositories.exchange_repository import CanonicalAssetRecord
+from funding_terminal.repositories.exchange_repository import (
+    CanonicalAssetRecord,
+    FeeScheduleRepository,
+)
 from funding_terminal.services.exchange_service import RouteGenerationService
 
 
@@ -127,8 +130,17 @@ def test_fee_schedule_effective_fees_are_derived() -> None:
         fee_review_required=False,
     )
 
-    assert schedule.effective_maker_fee == Decimal("0.000110")
-    assert schedule.effective_taker_fee == Decimal("0.000275")
+    assert schedule.effective_maker_fee == Decimal("0.0002")
+    assert schedule.effective_taker_fee == Decimal("0.0005")
+
+
+@pytest.mark.asyncio
+async def test_fee_schedule_repository_marks_legacy_discount_for_review() -> None:
+    schedules = await FeeScheduleRepository(FakeFeeDb()).list_schedules()  # type: ignore[arg-type]
+
+    assert schedules[0].discount_rate == Decimal("0.45")
+    assert schedules[0].fee_review_required is True
+    assert schedules[0].effective_taker_fee == Decimal("0.001")
 
 
 def test_capital_allocation_is_per_exchange_source_of_truth() -> None:
@@ -144,6 +156,22 @@ def test_capital_allocation_is_per_exchange_source_of_truth() -> None:
 
     assert allocation.exchange == Exchange.BYBIT
     assert allocation.available_capital_usdt == Decimal("0")
+
+
+class FakeFeeDb:
+    async def fetch(self, query: str, *args: object):
+        return [
+            {
+                "exchange_code": "BINANCE",
+                "execution_broker": "TIGER",
+                "market_type": "SPOT",
+                "maker_base_fee": Decimal("0.001"),
+                "taker_base_fee": Decimal("0.001"),
+                "discount_rate": Decimal("0.45"),
+                "rebate_rate": None,
+                "fee_review_required": False,
+            }
+        ]
 
 
 def _instrument(
