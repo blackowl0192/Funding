@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from funding_terminal.config import Settings
+from funding_terminal.db.database import Database, optional_job_lock
 from funding_terminal.domain.enums import Exchange
 from funding_terminal.domain.funding import FundingCurrent, format_rate_percent
 from funding_terminal.domain.funding_observer import (
@@ -32,6 +33,7 @@ class FundingSettlementObservationService:
         observations: FundingSettlementObservationRepository,
         current_sync: MultiExchangeFundingSyncService,
         settings: Settings,
+        *, db: Database | None = None,
     ) -> None:
         self._registry = registry
         self._sync_repo = sync_repo
@@ -39,6 +41,7 @@ class FundingSettlementObservationService:
         self._observations = observations
         self._current_sync = current_sync
         self._settings = settings
+        self._db = db
 
     async def capture_due_promised_funding(
         self,
@@ -119,6 +122,13 @@ class FundingSettlementObservationService:
         symbols: Sequence[str] | None = None,
         exchanges: Sequence[Exchange] | None = None,
         now: datetime | None = None,
+    ) -> FundingObserverRunResult:
+        async with optional_job_lock(self._db, "observer"):
+            return await self._run_once(symbols=symbols, exchanges=exchanges, now=now)
+
+    async def _run_once(
+        self, *, symbols: Sequence[str] | None, exchanges: Sequence[Exchange] | None,
+        now: datetime | None,
     ) -> FundingObserverRunResult:
         (
             tracked,

@@ -18,6 +18,7 @@ from funding_terminal.domain.funding import (
     FundingSyncState,
     FundingTableRow,
     FundingTrend,
+    funding_statistics_quality,
     planning_funding_income_30d,
 )
 from funding_terminal.domain.funding_observer import (
@@ -686,7 +687,39 @@ class FundingStatisticsRepository:
                    c.interest_rate,
                    c.funding_interval_hours AS current_interval_hours,
                    c.updated_at AS current_updated_at,
-                   st.*,
+                   st.id,
+                   st.window_days,
+                   st.calculated_at,
+                   st.event_count,
+                   st.first_event_at,
+                   st.last_event_at,
+                   st.mean_rate,
+                   st.median_rate,
+                   st.min_rate,
+                   st.max_rate,
+                   st.stddev_rate,
+                   st.cumulative_rate,
+                   st.positive_count,
+                   st.negative_count,
+                   st.zero_count,
+                   st.positive_ratio,
+                   st.negative_ratio,
+                   st.current_positive_streak,
+                   st.longest_positive_streak,
+                   st.current_negative_streak,
+                   st.longest_negative_streak,
+                   st.average_positive_rate,
+                   st.average_negative_rate,
+                   st.funding_interval_hours,
+                   st.estimated_events_per_day,
+                   st.estimated_daily_rate,
+                   st.estimated_30d_rate,
+                   st.negative_events_last_24h,
+                   st.negative_events_last_3d,
+                   st.stability_score,
+                   st.trend,
+                   st.reversal_warning,
+                   st.data_quality,
                    st7.id AS st7_id,
                    st7.symbol_id AS st7_symbol_id,
                    st7.window_days AS st7_window_days,
@@ -1528,7 +1561,7 @@ def _statistics_from_row(row: Mapping[str, object], prefix: str = "") -> Funding
     if _row_get(row, id_key) is None:
         return None
     key = _prefixed_key(prefix)
-    return FundingStatistics(
+    statistics = FundingStatistics(
         symbol_id=_int(row[key("symbol_id")]),
         window_days=_int(row[key("window_days")]),
         calculated_at=_datetime(row[key("calculated_at")]),
@@ -1562,10 +1595,17 @@ def _statistics_from_row(row: Mapping[str, object], prefix: str = "") -> Funding
         trend=FundingTrend(str(row[key("trend")] or FundingTrend.UNKNOWN.value)),
         reversal_warning=bool(row[key("reversal_warning")]),
         data_quality=DataQuality(str(row[key("data_quality")] or DataQuality.INSUFFICIENT.value)),
-        exchange=Exchange(str(_row_get(row, key("exchange_code"), Exchange.BINANCE.value))),
-        exchange_id=_int_or_none(_row_get(row, key("exchange_id"))),
-        futures_instrument_id=_int_or_none(_row_get(row, key("futures_instrument_id"))),
+        exchange=Exchange(str(_row_get(
+            row, key("exchange_code"), _row_get(row, "exchange_code", Exchange.BINANCE.value)
+        ))),
+        exchange_id=_int_or_none(_row_get(
+            row, key("exchange_id"), _row_get(row, "exchange_id")
+        )),
+        futures_instrument_id=_int_or_none(_row_get(
+            row, key("futures_instrument_id"), _row_get(row, "futures_instrument_id")
+        )),
     )
+    return replace(statistics, data_quality=funding_statistics_quality(statistics))
 
 
 def _prefixed_key(prefix: str):

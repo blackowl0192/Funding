@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -8,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
@@ -52,6 +54,7 @@ from funding_terminal.repositories.opportunity_repository import OpportunityRepo
 from funding_terminal.repositories.settings_repository import SettingsRepository
 from funding_terminal.repositories.symbol_repository import SymbolRepository
 from funding_terminal.services.exchange_service import RouteGenerationService
+from funding_terminal.services.financial_settings_service import save_financial_settings
 from funding_terminal.services.funding_candidate_service import FundingCandidateDiscoveryService
 from funding_terminal.services.funding_persistence_service import FundingPersistenceService
 from funding_terminal.services.funding_service import (
@@ -74,6 +77,7 @@ from funding_terminal.services.market_service import (
     default_spot_budget,
 )
 from funding_terminal.services.opportunity_service import OpportunityRankingService
+from funding_terminal.services.readiness_service import readiness_snapshot
 from funding_terminal.services.route_feasibility_service import planning_feasibility_map
 from funding_terminal.services.settings_service import SettingsService
 from funding_terminal.services.settings_service import format_decimal as settings_format_decimal
@@ -92,6 +96,7 @@ from funding_terminal.web.formatting import (
 from funding_terminal.web.pagination import DEFAULT_PAGE_SIZE, build_pagination
 
 router = APIRouter()
+APP_PROJECT_ROOT = str(Path(__file__).resolve().parents[3])
 templates = Jinja2Templates(directory=Path(__file__).resolve().parent / "templates")
 
 
@@ -482,6 +487,23 @@ async def health(request: Request) -> JSONResponse:
             "bybit": _status(bybit_ok) if bybit_ok is not None else "unknown",
             "tiger": "broker_not_health_dependency",
         }
+    )
+
+
+@router.get("/live")
+async def liveness() -> JSONResponse:
+    return JSONResponse({
+        "status": "ok", "application": "funding-arbitrage-terminal",
+        "pid": os.getpid(), "project_root": APP_PROJECT_ROOT,
+    })
+
+
+@router.get("/ready")
+async def readiness(request: Request) -> JSONResponse:
+    services = _services(request)
+    snapshot = await readiness_snapshot(services.db, services.settings)
+    return JSONResponse(
+        jsonable_encoder(snapshot), status_code=200 if snapshot["status"] == "ok" else 503
     )
 
 
@@ -1057,7 +1079,9 @@ async def _route_detail_response(
         seconds=services.settings.opportunity_stale_seconds
     )
     opportunity_is_stale = (
-        opportunity is not None and opportunity.evaluated_at < opportunity_stale_after
+        opportunity is not None and (
+            opportunity.evaluated_at < opportunity_stale_after or not opportunity.is_current
+        )
     )
     return templates.TemplateResponse(
         request,
@@ -1325,6 +1349,7 @@ async def exit_preview_route_detail(
             FundingStatisticsRepository(services.db),
             FeeScheduleRepository(services.db),
             services.exchange_registry,
+            market_data_stale_seconds=services.settings.market_data_stale_seconds,
         )
         position = _position_context_from_sizing(sizing)
         exit_preview = await persistence_service.exit_preview(
@@ -1728,11 +1753,9 @@ async def update_settings(
                 leverage=selected_leverage,
             ),
         )
-        await services.settings_repo.update(next_settings)
-        for schedule in response_fee_schedules:
-            await fee_repo.update_schedule(schedule)
-        for allocation in response_allocations:
-            await allocation_repo.update_allocation(allocation)
+        await save_financial_settings(
+            services.db, next_settings, response_fee_schedules, response_allocations
+        )
         current_settings = next_settings
         message = "Настройки сохранены."
     except (SettingsValidationError, ValueError) as exc:
@@ -1873,12 +1896,14 @@ def _candidate_discovery_service(services: WebServices) -> FundingCandidateDisco
             current_repo,
             statistics_repo,
             services.exchange_registry,
+            db=services.db,
         ),
         funding_statistics=statistics_repo,
         funding_sync_repo=sync_repo,
         fee_schedules=FeeScheduleRepository(services.db),
         capital_allocations=CapitalAllocationRepository(services.db),
         route_markets=RouteMarketSnapshotRepository(services.db),
+        db=services.db,
     )
 
 
@@ -1899,6 +1924,7 @@ def _opportunity_service(services: WebServices) -> OpportunityRankingService:
         funding_statistics=FundingStatisticsRepository(services.db),
         funding_sync=FundingSyncRepository(services.db),
         opportunities=OpportunityRepository(services.db),
+        db=services.db,
     )
 
 
@@ -2034,6 +2060,7 @@ def _funding_sync_service(request: Request) -> FundingSyncService | MultiExchang
             current_repo,
             statistics_repo,
             services.exchange_registry,
+            db=services.db,
         )
     analytics = FundingAnalyticsService(event_repo, current_repo, statistics_repo)
     history = FundingHistoryService(services.binance_client, event_repo, sync_repo, analytics)

@@ -4,7 +4,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from funding_terminal.domain.enums import Exchange, ExecutionBroker, ExecutionMode, MarketType
+from funding_terminal.domain.enums import (
+    EconomicsStatus,
+    Exchange,
+    ExecutionBroker,
+    ExecutionMode,
+    MarketType,
+)
 from funding_terminal.domain.errors import FundingTerminalError
 from funding_terminal.domain.funding import FundingCurrent, FundingEvent, FundingStatistics
 from funding_terminal.domain.funding_persistence import (
@@ -17,6 +23,7 @@ from funding_terminal.domain.market import (
     ExecutionEstimate,
     estimate_buy_by_base_quantity,
     estimate_sell_by_base_quantity,
+    order_book_is_fresh,
 )
 from funding_terminal.domain.models import TradingSettings
 from funding_terminal.domain.routes import FeeSchedule, StrategyRoute
@@ -54,16 +61,17 @@ class ExitPreviewComputation:
     spot_exit: ExecutionEstimate
     futures_exit: ExecutionEstimate
     current_exit_basis_rate: Decimal | None
-    spot_pnl: Decimal
-    futures_pnl: Decimal
+    spot_pnl: Decimal | None
+    futures_pnl: Decimal | None
     estimated_funding_since_entry: Decimal
     spot_exit_fee: Decimal
     futures_exit_fee: Decimal
     exit_fees: Decimal
-    estimated_close_result: Decimal
+    estimated_close_result: Decimal | None
     market_data_age_seconds: Decimal
     evaluated_at: datetime
     warnings: tuple[str, ...]
+    status: EconomicsStatus
 
 
 class FundingPersistenceService:
@@ -76,6 +84,7 @@ class FundingPersistenceService:
         statistics: FundingStatisticsRepository,
         fee_schedules: FeeScheduleRepository,
         registry: ExchangeAdapterRegistry | None = None,
+        *, market_data_stale_seconds: int = 10,
     ) -> None:
         self._routes = routes
         self._settings_repo = settings_repo
@@ -84,6 +93,7 @@ class FundingPersistenceService:
         self._statistics = statistics
         self._fee_schedules = fee_schedules
         self._registry = registry
+        self._market_data_stale_seconds = market_data_stale_seconds
 
     async def assess_route(
         self,
@@ -156,6 +166,8 @@ class FundingPersistenceService:
             MarketType.PERPETUAL,
             limit=limit,
         )
+        if evaluated_at is None:
+            now = datetime.now(UTC)
         spot_exit = estimate_sell_by_base_quantity(spot_book, position.spot_quantity)
         futures_exit = estimate_buy_by_base_quantity(futures_book, position.futures_quantity)
         if spot_exit.vwap_price is None or futures_exit.vwap_price is None:
@@ -189,6 +201,8 @@ class FundingPersistenceService:
                     )
                 )
             raise FundingTerminalError(f"Fee schedule unavailable for {', '.join(missing)}.")
+        if spot_fee.fee_review_required or futures_fee.fee_review_required:
+            raise FundingTerminalError("FEE_SCHEDULE_REVIEW_REQUIRED: verify exit fee schedules.")
 
         spot_exit_fee = spot_exit.quote_used * _effective_fee(spot_fee, execution_mode)
         futures_exit_fee = futures_exit.quote_used * _effective_fee(futures_fee, execution_mode)
@@ -202,8 +216,15 @@ class FundingPersistenceService:
             position.futures_entry_price - futures_exit.vwap_price
         )
         exit_fees = spot_exit_fee + futures_exit_fee
+        fresh = all(order_book_is_fresh(book, stale_seconds=self._market_data_stale_seconds,
+                                       now=now) for book in (spot_book, futures_book))
+        fully_fillable = spot_exit.fully_fillable and futures_exit.fully_fillable and fresh
+        close_result = (
+            spot_pnl + futures_pnl + funding_since_entry - exit_fees if fully_fillable else None
+        )
         warnings = [
             *funding_warnings,
+            *(("Exit order book is stale or its timestamp is invalid.",) if not fresh else ()),
             *(
                 ("Spot exit depth is lower than position quantity.",)
                 if not spot_exit.fully_fillable
@@ -221,19 +242,20 @@ class FundingPersistenceService:
             spot_exit=spot_exit,
             futures_exit=futures_exit,
             current_exit_basis_rate=futures_exit.vwap_price / spot_exit.vwap_price - ONE,
-            spot_pnl=spot_pnl,
-            futures_pnl=futures_pnl,
+            spot_pnl=spot_pnl if fully_fillable else None,
+            futures_pnl=futures_pnl if fully_fillable else None,
             estimated_funding_since_entry=funding_since_entry,
             spot_exit_fee=spot_exit_fee,
             futures_exit_fee=futures_exit_fee,
             exit_fees=exit_fees,
-            estimated_close_result=spot_pnl + futures_pnl + funding_since_entry - exit_fees,
+            estimated_close_result=close_result,
             market_data_age_seconds=max(
                 _age_seconds(spot_book.received_at, now),
                 _age_seconds(futures_book.received_at, now),
             ),
             evaluated_at=now,
             warnings=tuple(dict.fromkeys(warnings)),
+            status=_exit_status(close_result),
         )
 
     async def _route(self, route_id: int) -> StrategyRoute:
@@ -277,6 +299,16 @@ class FundingPersistenceService:
             ZERO,
         )
         return funding, ()
+
+
+def _exit_status(result: Decimal | None) -> EconomicsStatus:
+    if result is None:
+        return EconomicsStatus.UNAVAILABLE
+    if result > ZERO:
+        return EconomicsStatus.POSITIVE
+    if result < ZERO:
+        return EconomicsStatus.NEGATIVE
+    return EconomicsStatus.MARGINAL
 
 
 def format_funding_persistence_lines(computation: FundingPersistenceComputation) -> list[str]:
@@ -390,8 +422,8 @@ def _ensure_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def _money(value: Decimal) -> str:
-    return f"{format_decimal(value)} USDT"
+def _money(value: Decimal | None) -> str:
+    return f"{format_decimal(value)} USDT" if value is not None else "-"
 
 
 def _rate(value: Decimal | None) -> str:

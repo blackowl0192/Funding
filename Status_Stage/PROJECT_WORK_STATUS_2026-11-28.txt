@@ -1,0 +1,210 @@
+FUNDING ARBITRAGE TERMINAL: ВЫПОЛНЕННЫЕ РАБОТЫ И ТЕКУЩИЙ СТАТУС
+Дата: 2026-11-28
+Основная рабочая папка: D:\FUNDING\app
+
+1. ГРАНИЦА ЗАВЕРШЁННЫХ РАБОТ
+
+Завершён пункт 6 согласованного плана повышения надёжности:
+эксплуатация, диагностика и проверка. Дальнейшая разработка остановлена
+по указанию пользователя. Следующие функциональные стадии не начаты.
+Пункт 6 этого плана не означает реализацию будущего торгового Stage 6.
+
+Основной стала копия D:\FUNDING\app: она содержит развитие проекта
+до Stage 5.2 и продолжает историю Desktop-копии. Последняя сохранена
+с её прежними локальными изменениями, но для продолжения работы использовать D.
+
+Назначение приложения: сбор и анализ публичных данных Binance/Bybit
+для LONG Spot + SHORT USDT Perpetual. Исполнение остаётся ручным через Tiger.
+Приложение не создаёт ордеров и не является автоматическим торговым ботом.
+
+2. РЕАЛИЗОВАННЫЕ СТАДИИ ПРОЕКТА
+
+Stage 1. Foundation
+- FastAPI Web, PostgreSQL, SQL migrations, конфигурация и Windows-запуск.
+- Исходный импорт CSV/XLSX universe и сопоставление инструментов.
+- Модели, repositories, services, CLI и базовые настройки.
+
+Stage 2. Funding Analytics
+- Realized funding history и current funding.
+- Статистика за 7/14/30 дней, persistence/stability/trend и funding estimates.
+- Сохранение событий, incremental sync и страницы funding.
+
+Stage 2.5. Multi-Exchange Foundation
+- Binance/Bybit adapters, normalized instruments и canonical assets.
+- Spot -> Perpetual routes, связь funding с Futures instrument/venue.
+- Broker identity Tiger отделена от биржи-источника рыночных данных.
+
+Stage 3. Market Data / Liquidity
+- Bid/Ask, spreads, order books, VWAP и оценка slippage/доступного объёма.
+- Route market snapshots, freshness и публичные market-data endpoints.
+
+Stage 3.5. Hedge Capital Engine
+- Hedge sizing с учётом quantity steps, minimum quantity/notional и капиталов.
+- Spot/Futures limits, плечо 1x/2x, hedge mismatch и feasibility statuses.
+
+Stage 4 и Stage 4 Fix. Strategy Economics
+- Funding income, entry/exit fees, basis PnL, net result и used capital.
+- Return, fee-only break-even и сценарии unchanged/convergence/adverse basis.
+- Критический sizing блокирует Economics.
+- Fee schedule выбирается по execution_broker + exchange + market_type.
+
+Stage 4.5. Funding Persistence & Exit
+- KEEP/WATCH/EXIT_CANDIDATE, оценка удержания и funding regime.
+- Incremental hold value и exit preview по Spot bids / Futures asks.
+
+Stage 4.6. Reliability & Funding Observer
+- Promised-vs-realized settlement observations, observer CLI.
+- Read-time freshness, разделение route availability и planning feasibility.
+- Ручная проверка fee schedules и execution mode из настроек.
+
+Stage 5 / 5.1. Discovery & Funding Candidates
+- Обнаружение активов и маршрутов, оценка отдельных Futures venues.
+- Funding Candidate Score, reliability, eligibility/rejection reasons.
+- Отклонённые активы сохраняются в metadata DB.
+
+Stage 5.2. Route Opportunity Ranking
+- Анализ маршрутов TOP-кандидатов через market data, sizing и Economics.
+- BASE/UNCHANGED, opportunity scoring, positive/negative/unavailable results.
+- Web/CLI ranking и сохранение результатов/истории запусков.
+
+Исторические отчёты в Status_Stage относятся к состоянию соответствующих
+стадий. Например, отсутствие ranking в отчёте Stage 4.5 не описывает
+текущую версию. Основные исходные коммиты:
+f1f6642 Foundation; cbdc52b Funding Analytics; 3ef6b9e Stage 2.5-4.5;
+903c5d2 Observer/Candidates; f772b89 Route Opportunity Ranking.
+
+3. ПОСЛЕДНИЙ ПАКЕТ НАДЁЖНОСТИ: ПУНКТЫ 0-6
+
+0) Консолидация и восстановление
+- Выбрана основная копия, проверены import/runtime paths.
+- Backup восстановлен в отдельную verification DB и проверен.
+- Startup/CLI обнаруживают несовместимую или неполную схему БД.
+
+1) Финансовая безопасность
+- STALE/INSUFFICIENT funding и критический sizing не дают обычный Economics.
+- Частичный выход не выдаётся за полный выход всей позиции.
+- Неполные/устаревшие стаканы и непроверенные используемые fees блокируются.
+- Формулы funding, basis PnL, used capital и break-even не переписывались.
+
+2) Идентичность и атомарная metadata
+- Устранён источник ошибки /symbols: nullable st.* больше не перекрывает
+  канонические ID. Фиктивные symbol_id вместо отсутствующих не создаются.
+- Исправлены JOIN по Futures instrument и venue metadata статистики.
+- Обновления snapshot инструментов и маршрутов транзакционны.
+- Неактивные маршруты сохраняются вместо удаления с каскадами.
+
+3) Общие финансовые настройки
+- Четыре Spot/Futures баланса и конечные fees сохраняются согласованно.
+- Версия конфигурации инвалидирует cached ranking после изменения настроек.
+- Изменение настроек во время расчёта не публикует результат как актуальный.
+
+4) Collector и восстановление
+- Отдельный Windows worker, independent polling, heartbeat и job state в БД.
+- Advisory locks, durable checkpoints, incremental sync и отдельный backfill.
+- Общая API-очередь/cooldown для процессов и переиспользование HTTP clients.
+- Обработка Retry-After и Bybit retCode=10006; Binance history pages по 200.
+- Пропущенный promised funding не восстанавливается вымышленными значениями.
+
+5) Проверка ranking
+- TOP-30 активов по умолчанию, все eligible Futures venues и выбранный route.
+- Prefilter до стаканов, передача выбранной funding-строки в Economics.
+- Переиспользование стаканов и проверка их возраста; actual holding period
+  используется в scoring. Ошибочная попытка не оставляет старый cache текущим.
+
+6) Эксплуатация и валидация
+- /live: локальная идентичность процесса; /ready: worker/DB/jobs/данные.
+- Отдельное управление Web/collector и UTF-8 фоновые логи.
+- Нулевой/невалидный Bid/Ask одного инструмента больше не откатывает весь
+  пакет. Last-good цены сохраняются, но не используются до валидного пакета.
+- Зафиксирован проверенный набор версий Python-зависимостей.
+- Автозапуск Windows не включён по выбору пользователя.
+
+4. МИГРАЦИИ И ДАННЫЕ
+
+Текущая схема: 001-014. Миграции 001-010 не редактировались.
+011: configuration_revision, triggers настроек, поля актуальности ranking,
+     collector_jobs с checkpoint/сроками/ошибками.
+012: public_api_budget с межпроцессной очередью запросов.
+013: blocked_until для общего cooldown после API throttling.
+014: market_quotes.is_valid для карантина невалидных котировок.
+
+Миграции проверены на восстановленной БД перед применением к основной.
+Количество существующих записей до/после DDL сохранено. БД не пересоздавалась.
+Новые строки затем добавлялись работающим collector по публичным API.
+Backup и verification DB сохранены локально; их расположение и SHA256
+приведены в RELIABILITY_IMPLEMENTATION_2026-11-28.txt.
+
+Согласованный снимок основной БД от 2026-11-28 12:33:06 Europe/Chisinau:
+symbols=1190; exchange_instruments=5844; strategy_routes=1259;
+funding_events=343873; funding_current=834; funding_statistics=2502;
+funding_candidates=1190; route_opportunities=170;
+funding_settlement_observations=821; collector_jobs=7.
+Числа включают исторические/неактивные записи и меняются при работе collector.
+
+5. ПОДТВЕРЖДЕНИЕ РАБОТОСПОСОБНОСТИ
+
+Последняя проверка после изменения кода, до подготовки этой сводки:
+- pytest: 300 passed, 1 warning; настоящие PostgreSQL-тесты выполнялись
+  только на verification DB и откатывали изменения.
+- ruff check .: All checks passed.
+- mypy src: no issues found in 65 source files.
+- git diff --check: без whitespace errors; есть предупреждения LF/CRLF.
+
+Подтверждено live:
+- Backup/restore: совпали counts 21 public-таблиц и история миграций снимка.
+- Funding sync для 10 активов / 20 Futures instruments: 20 success, 0 failed.
+- Ограниченный TOP-10 ranking: 18 routes, 8 positive, 10 negative, 0 errors.
+- BTC с HEDGE_MISMATCH_TOO_HIGH: Economics UNAVAILABLE, а не прибыльный результат.
+- ADA Binance Spot -> Bybit Perp: источник funding Bybit, отрицательный
+  funding приводит к отрицательному результату.
+- Проверка котировок: 2276 записей, обе биржи success, 0 failed.
+- Основной фоновый ranking: COMPLETED, 67 routes, 31 positive,
+  36 negative, 0 unavailable, 0 errors; завершён в 10:32:35 UTC.
+- /, /symbols, /funding, /routes, /settings, /live и /ready: HTTP 200.
+- Остановка collector не останавливает Web; /ready становится 503;
+  повторный запуск использует сохранённые сроки и checkpoints.
+
+Не выдаются за live-проверку:
+предрасчётный promised capture в settlement window, длительное отключение БД,
+реальный reboot/sleep Windows и полный суточный backfill всего universe.
+Для этих сценариев есть адресные tests, но нет полного длительного live-прогона.
+
+6. ЧТО ОСТАЛОСЬ И ЧТО НЕ РЕАЛИЗОВАНО
+
+- Пользователь согласился предоставить четыре доступных баланса, конечные
+  maker/taker fees и плечо, но чисел пока нет. Прежние финансовые параметры
+  не менялись; условия Tiger не подтверждены private account.
+- Нет автоордеров, private account reconciliation и liquidation model.
+- Future funding/exit fees являются оценками; historical mean и текущая
+  частота выплат не гарантируют будущую доходность.
+- Break-even остаётся fee-only. Candidate Score требует отдельного review
+  сопоставимости per-event strength при разных funding intervals.
+- Cached ranking не резервирует цену/объём. Перед ручным исполнением нужен
+  новый анализ выбранного маршрута и проверка фактических fees/балансов.
+- Короткий TTL market data и отдельный цикл candidates могут давать
+  READY_FOR_ANALYSIS=0 при наличии маршрутов, доступных для свежего анализа.
+- Четыре старые observer-записи остаются NOT_FOUND; вымышленных выплат нет.
+- Dashboard и /health ещё делают внешние dependency probes.
+- У detached Web при остановке использовался forced fallback после timeout.
+- Retention backup/test DB/test-temp не автоматизирован; constraints фиксируют
+  версии, но не hashes. Есть deprecation warning Starlette TestClient/httpx.
+
+Это рабочий локальный аналитический инструмент, а не заявление готовности
+к автоматической торговле или гарантированной прибыльности.
+После пункта 6 новые изменения выполнять только по отдельной задаче.
+
+7. ПУБЛИКАЦИЯ И ССЫЛКИ НА ПОДРОБНОСТИ
+
+Пользователь отдельно запросил commit/push после завершения пункта 6.
+Ветка: main. Upstream: origin/main.
+Remote: https://github.com/blackowl0192/Funding.git
+В Git передаются исходники, тесты, SQL migrations и документы.
+.env, БД/дампы, logs, runtime state и .venv не публикуются.
+Git push не является резервной копией содержимого PostgreSQL.
+Hash опубликованного коммита проверяется в git log / origin/main.
+
+Подробный технический отчёт с командами, формулами, live-примерами и git-снимком:
+Status_Stage/RELIABILITY_IMPLEMENTATION_2026-11-28.txt
+Рабочие промпты и отметки выполнения пунктов:
+Status_Stage/RELIABILITY_WORK_PLAN_2026-11-28.txt
+Операционные команды и установка: README.md

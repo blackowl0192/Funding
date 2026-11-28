@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +22,14 @@ from funding_terminal.web.routes import router
 
 
 class FakeDb:
+    @asynccontextmanager
+    async def transaction(self):
+        yield self
+
+    @asynccontextmanager
+    async def job_lock(self, name: str):
+        yield
+
     def __init__(self, *, candidate_count: int = 2) -> None:
         self.market_quotes = {}
         self.route_market_snapshots = {}
@@ -1072,6 +1081,19 @@ def test_health_endpoint() -> None:
     response = _client().get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_live_is_local_identity_without_dependency_probes() -> None:
+    response = _client().get("/live")
+    assert response.status_code == 200
+    assert response.json()["application"] == "funding-arbitrage-terminal"
+    assert response.json()["project_root"] == str(Path(__file__).resolve().parents[1])
+
+
+def test_readiness_reports_missing_collector() -> None:
+    response = _client().get("/ready")
+    assert response.status_code == 503
+    assert response.json()["collector"] == "stopped_or_stale"
 
 
 def test_import_route_removed_from_user_workflow() -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,9 +14,11 @@ from funding_terminal.domain.enums import (
     MarketType,
     RouteStatus,
 )
-from funding_terminal.domain.market import RouteMarketSnapshot
+from funding_terminal.domain.market import RouteMarketSnapshot, quote_is_valid
 from funding_terminal.domain.routes import StrategyRoute
 from funding_terminal.exchange.base.models import BestBidAsk
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +59,11 @@ class MarketQuoteRepository:
         self._db = db
 
     async def upsert_many(self, quotes: Sequence[BestBidAsk]) -> int:
+        invalid_ids = tuple(
+            quote.instrument_id
+            for quote in quotes
+            if quote.instrument_id is not None and not quote_is_valid(quote)
+        )
         rows = tuple(
             (
                 quote.instrument_id,
@@ -67,12 +75,24 @@ class MarketQuoteRepository:
                 quote.received_at,
             )
             for quote in quotes
-            if quote.instrument_id is not None
+            if quote.instrument_id is not None and quote_is_valid(quote)
         )
-        if not rows:
+        if not rows and not invalid_ids:
             return 0
-        await self._db.executemany(
-            """
+        async with self._db.transaction() as connection:
+            if invalid_ids:
+                await connection.execute(
+                    "UPDATE market_quotes SET is_valid=FALSE, updated_at=NOW() "
+                    "WHERE instrument_id=ANY($1::bigint[])",
+                    list(invalid_ids),
+                )
+                logger.warning(
+                    "Invalid quotes quarantined: count=%s instruments=%s",
+                    len(invalid_ids),
+                    invalid_ids[:10],
+                )
+            await connection.executemany(
+                """
             INSERT INTO market_quotes (
                 instrument_id,
                 bid_price,
@@ -81,9 +101,10 @@ class MarketQuoteRepository:
                 ask_quantity,
                 exchange_timestamp,
                 received_at,
+                is_valid,
                 updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+            VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, NOW())
             ON CONFLICT (instrument_id) DO UPDATE SET
                 bid_price = EXCLUDED.bid_price,
                 bid_quantity = EXCLUDED.bid_quantity,
@@ -91,10 +112,11 @@ class MarketQuoteRepository:
                 ask_quantity = EXCLUDED.ask_quantity,
                 exchange_timestamp = EXCLUDED.exchange_timestamp,
                 received_at = EXCLUDED.received_at,
+                is_valid = TRUE,
                 updated_at = NOW()
             """,
-            rows,
-        )
+                rows,
+            )
         return len(rows)
 
     async def list_latest_for_instruments(
@@ -119,6 +141,7 @@ class MarketQuoteRepository:
             JOIN exchange_instruments ei ON ei.id = mq.instrument_id
             JOIN exchanges e ON e.id = ei.exchange_id
             WHERE mq.instrument_id = ANY($1::bigint[])
+              AND mq.is_valid
             """,
             list(instrument_ids),
         )
@@ -239,8 +262,7 @@ class RouteMarketSnapshotRepository:
         order_by = "rms.entry_basis_rate DESC NULLS LAST"
         if sort == "age":
             order_by = (
-                "GREATEST(rms.spot_quote_age_seconds, rms.futures_quote_age_seconds) "
-                "ASC NULLS LAST"
+                "GREATEST(rms.spot_quote_age_seconds, rms.futures_quote_age_seconds) ASC NULLS LAST"
             )
         elif sort == "base":
             order_by = "s.base_asset, se.code, fe.code"
@@ -291,8 +313,7 @@ class RouteMarketSnapshotRepository:
             *params,
         )
         return tuple(
-            _route_market_row_from_row(row, stale_seconds=stale_seconds, now=now)
-            for row in rows
+            _route_market_row_from_row(row, stale_seconds=stale_seconds, now=now) for row in rows
         )
 
     async def status_summary(

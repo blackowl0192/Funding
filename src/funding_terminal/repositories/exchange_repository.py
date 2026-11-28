@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
+import asyncpg
+
 from funding_terminal.db.database import Database
 from funding_terminal.domain.enums import (
     CandidateStatus,
@@ -84,6 +86,24 @@ class ExchangeInstrumentRepository:
     def __init__(self, db: Database) -> None:
         self._db = db
 
+    async def replace_snapshot(
+        self, exchange: Exchange, instruments: Sequence[ExchangeInstrument]
+    ) -> int:
+        if not instruments or any(item.exchange != exchange for item in instruments):
+            raise ValueError("Metadata snapshot is empty or contains a different exchange.")
+        async with self._db.transaction() as connection:
+            await connection.execute("SELECT pg_advisory_xact_lock($1)", 741201)
+            await connection.execute(
+                """
+                UPDATE exchange_instruments ei
+                SET status='INACTIVE', trading_allowed=FALSE, updated_at=NOW()
+                FROM exchanges e
+                WHERE e.id=ei.exchange_id AND e.code=$1
+                  AND ei.market_type IN ('SPOT', 'PERPETUAL')
+                """, exchange.value,
+            )
+            return await self.upsert_many(instruments, connection=connection)
+
     async def deactivate_exchange_market(self, exchange: Exchange, market_type: MarketType) -> None:
         await self._db.execute(
             """
@@ -100,12 +120,16 @@ class ExchangeInstrumentRepository:
             market_type.value,
         )
 
-    async def upsert_many(self, instruments: Sequence[ExchangeInstrument]) -> int:
+    async def upsert_many(
+        self, instruments: Sequence[ExchangeInstrument],
+        *, connection: asyncpg.Connection | None = None,
+    ) -> int:
         if not instruments:
             return 0
-        exchange_rows = await self._db.fetch("SELECT id, code FROM exchanges")
+        executor = connection if connection is not None else self._db
+        exchange_rows = await executor.fetch("SELECT id, code FROM exchanges")
         exchange_ids = {str(row["code"]): _int(row["id"]) for row in exchange_rows}
-        await self._db.executemany(
+        await executor.executemany(
             """
             INSERT INTO exchange_instruments (
                 exchange_id,
@@ -411,7 +435,14 @@ class StrategyRouteRepository:
         self._db = db
 
     async def replace_routes(self, routes: Sequence[StrategyRoute]) -> int:
-        await self._db.execute(
+        async with self._db.transaction() as connection:
+            await connection.execute("SELECT pg_advisory_xact_lock($1)", 741202)
+            return await self._replace_routes(routes, connection)
+
+    async def _replace_routes(
+        self, routes: Sequence[StrategyRoute], connection: asyncpg.Connection
+    ) -> int:
+        await connection.execute(
             """
             UPDATE strategy_routes
             SET route_status = 'INACTIVE',
@@ -420,9 +451,8 @@ class StrategyRouteRepository:
             """
         )
         if not routes:
-            await self._delete_inactive_routes()
             return 0
-        await self._db.executemany(
+        await connection.executemany(
             """
             INSERT INTO strategy_routes (
                 symbol_id,
@@ -453,17 +483,7 @@ class StrategyRouteRepository:
                 for route in routes
             ),
         )
-        await self._delete_inactive_routes()
         return len(routes)
-
-    async def _delete_inactive_routes(self) -> None:
-        await self._db.execute(
-            """
-            DELETE FROM strategy_routes
-            WHERE route_status = 'INACTIVE'
-              AND route_eligible = FALSE
-            """
-        )
 
     async def list_routes(
         self,
@@ -674,7 +694,7 @@ class StrategyRouteRepository:
 
 
 class FeeScheduleRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database | asyncpg.Connection) -> None:
         self._db = db
 
     async def list_schedules(self) -> tuple[FeeSchedule, ...]:
@@ -749,7 +769,7 @@ class FeeScheduleRepository:
 
 
 class CapitalAllocationRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database | asyncpg.Connection) -> None:
         self._db = db
 
     async def list_allocations(self) -> tuple[ExchangeCapitalAllocation, ...]:

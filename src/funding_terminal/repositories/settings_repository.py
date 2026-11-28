@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import asyncpg
+
 from funding_terminal.db.database import Database
 from funding_terminal.domain.enums import ExecutionMode
 from funding_terminal.domain.models import TradingSettings
@@ -9,7 +11,7 @@ from funding_terminal.services.settings_service import DEFAULT_TRADING_SETTINGS
 
 
 class SettingsRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database | asyncpg.Connection) -> None:
         self._db = db
 
     async def get(self) -> TradingSettings:

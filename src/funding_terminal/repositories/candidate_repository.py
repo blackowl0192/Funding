@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import asyncpg
+
 from funding_terminal.db.database import Database
 from funding_terminal.domain.enums import (
     CandidateRefreshStatus,
@@ -31,7 +33,7 @@ CANDIDATE_SORT_COLUMNS = {
 
 
 class FundingCandidateRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database | asyncpg.Connection) -> None:
         self._db = db
 
     async def start_run(self) -> CandidateRefreshRun:

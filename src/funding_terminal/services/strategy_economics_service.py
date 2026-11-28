@@ -15,8 +15,9 @@ from funding_terminal.domain.enums import (
     MarketType,
 )
 from funding_terminal.domain.errors import FundingTerminalError
-from funding_terminal.domain.funding import DataQuality, FundingTableRow
+from funding_terminal.domain.funding import DataQuality, FundingTableRow, funding_statistics_quality
 from funding_terminal.domain.hedge_sizing import HedgeSizingResult
+from funding_terminal.domain.market import order_book_is_fresh
 from funding_terminal.domain.routes import FeeSchedule, StrategyRoute
 from funding_terminal.domain.strategy_economics import (
     StrategyEconomicsInput,
@@ -147,9 +148,10 @@ class StrategyEconomicsService:
         basis_scenario: BasisScenario = BasisScenario.UNCHANGED,
         execution_mode: ExecutionMode = ExecutionMode.TAKER,
         adverse_basis_change_rate: Decimal | None = None,
+        funding_row: FundingTableRow | None = None,
     ) -> StrategyEconomicsComputation:
         route = sizing.route
-        funding = await self._funding_row(route)
+        funding = funding_row if funding_row is not None else await self._funding_row(route)
         economics_input = await self._input(
             route,
             sizing,
@@ -214,6 +216,13 @@ class StrategyEconomicsService:
                 self._settings.marginal_net_return_rate,
                 _sizing_unavailable_reason(sizing_result.status),
             )
+        if not all(order_book_is_fresh(book, stale_seconds=self._settings.market_data_stale_seconds)
+                   for book in (analysis.spot, analysis.futures)):
+            return _unavailable_input(
+                route, spot_entry_price, futures_entry_price, entry_basis,
+                adverse_basis_change_rate, self._settings.marginal_net_return_rate,
+                "Order book is stale or its timestamp is invalid.",
+            )
         statistics = funding.statistics_14d if funding else None
         if statistics is None:
             data_quality = DataQuality.INSUFFICIENT
@@ -221,7 +230,7 @@ class StrategyEconomicsService:
             median_rate = Decimal("0")
             events_per_day = Decimal("0")
         else:
-            data_quality = statistics.data_quality
+            data_quality = funding_statistics_quality(statistics)
             mean_rate = statistics.mean_rate
             median_rate = statistics.median_rate
             events_per_day = statistics.estimated_events_per_day

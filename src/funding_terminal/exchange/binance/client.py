@@ -11,15 +11,18 @@ from funding_terminal.config import Settings
 from funding_terminal.domain.errors import BinanceUnavailableError
 from funding_terminal.domain.models import ExchangeMetadata
 from funding_terminal.exchange.binance.parser import parse_exchange_metadata
+from funding_terminal.exchange.request_budget import PublicApiBudget, retry_delay
 
 logger = logging.getLogger(__name__)
 type QueryParams = Mapping[str, str | int | float | bool | None]
 
 
 class BinancePublicClient:
-    def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None) -> None:
+    def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None,
+                 *, budget: PublicApiBudget | None = None) -> None:
         self._settings = settings
         self._client = http_client
+        self._budget = budget
 
     async def get_spot_exchange_info(self) -> Mapping[str, object]:
         return await self._get_json(
@@ -41,7 +44,7 @@ class BinancePublicClient:
         *,
         start_time_ms: int,
         end_time_ms: int,
-        limit: int = 1000,
+        limit: int = 200,
     ) -> Sequence[Mapping[str, object]]:
         return await self._get_json_list(
             self._settings.binance_futures_base_url,
@@ -219,7 +222,9 @@ class BinancePublicClient:
         for attempt in range(1, attempts + 1):
             try:
                 response = await self._request(url, params=params)
-                if response.status_code == 429:
+                if response.status_code in (418, 429):
+                    if self._budget is not None:
+                        await self._budget.defer(_retry_delay_seconds(response, attempt))
                     logger.warning("Binance %s rate limited on attempt %s", label, attempt)
                     if attempt < attempts:
                         await asyncio.sleep(_retry_delay_seconds(response, attempt))
@@ -250,19 +255,14 @@ class BinancePublicClient:
         *,
         params: QueryParams | None = None,
     ) -> httpx.Response:
-        if self._client is not None:
-            return await self._client.get(url, params=params)
-
-        timeout = httpx.Timeout(self._settings.binance_http_timeout_seconds)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            return await client.get(url, params=params)
+        if self._budget is not None:
+            await self._budget.wait()
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self._settings.binance_http_timeout_seconds)
+            )
+        return await self._client.get(url, params=params)
 
 
 def _retry_delay_seconds(response: httpx.Response, attempt: int) -> float:
-    retry_after = response.headers.get("Retry-After")
-    if retry_after:
-        try:
-            return min(float(retry_after), 5.0)
-        except ValueError:
-            pass
-    return 0.25 * (2 ** (attempt - 1))
+    return retry_delay(response, attempt)

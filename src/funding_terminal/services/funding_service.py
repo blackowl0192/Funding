@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
+from funding_terminal.db.database import Database, optional_job_lock
 from funding_terminal.domain.enums import Exchange
 from funding_terminal.domain.errors import BinanceUnavailableError, FundingTerminalError
 from funding_terminal.domain.funding import (
@@ -41,7 +42,7 @@ from funding_terminal.repositories.funding_repository import (
 from funding_terminal.repositories.settings_repository import SettingsRepository
 
 logger = logging.getLogger(__name__)
-BINANCE_FUNDING_LIMIT = 1000
+BINANCE_FUNDING_LIMIT = 200
 MAX_HISTORY_PAGES = 20
 INCREMENTAL_OVERLAP_HOURS = 12
 
@@ -129,9 +130,11 @@ class FundingHistoryService:
         *,
         days: int = 30,
         now: datetime | None = None,
+        backfill: bool = False,
     ) -> FundingHistorySyncOutcome:
         end_at = _utc_now(now)
-        start_at = await self._history_start_at(symbol, days=days, end_at=end_at)
+        start_at = (end_at - timedelta(days=days) if backfill
+                    else await self._history_start_at(symbol, days=days, end_at=end_at))
         logger.info(
             "funding history sync started symbol=%s start=%s end=%s",
             symbol.futures_symbol,
@@ -410,12 +413,14 @@ class MultiExchangeFundingSyncService:
         current: FundingCurrentRepository,
         statistics: FundingStatisticsRepository,
         registry: ExchangeAdapterRegistry,
+        *, db: Database | None = None,
     ) -> None:
         self._sync_repo = sync_repo
         self._events = events
         self._current = current
         self._statistics = statistics
         self._registry = registry
+        self._db = db
 
     async def sync_funding_universe(
         self,
@@ -425,6 +430,15 @@ class MultiExchangeFundingSyncService:
         exchanges: Sequence[Exchange] | None = None,
         current_only: bool = False,
         history_only: bool = False,
+    ) -> FundingSyncResult:
+        name = "funding-current" if current_only else "funding-history"
+        async with optional_job_lock(self._db, name):
+            return await self._sync(days=days, symbols=symbols, exchanges=exchanges,
+                                    current_only=current_only, history_only=history_only)
+
+    async def _sync(
+        self, *, days: int, symbols: Sequence[str] | None,
+        exchanges: Sequence[Exchange] | None, current_only: bool, history_only: bool,
     ) -> FundingSyncResult:
         results: list[FundingSyncResult] = []
         for adapter in self._registry.select(exchanges):

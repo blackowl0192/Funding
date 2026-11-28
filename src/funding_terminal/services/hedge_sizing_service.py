@@ -57,6 +57,7 @@ class HedgeSizingService:
         capital_allocations: CapitalAllocationRepository,
         fee_schedules: FeeScheduleRepository,
         settings: Settings,
+        *, order_books: OrderBookService | None = None,
     ) -> None:
         self._registry = registry
         self._routes = routes
@@ -64,6 +65,7 @@ class HedgeSizingService:
         self._capital_allocations = capital_allocations
         self._fee_schedules = fee_schedules
         self._settings = settings
+        self._order_books = order_books
 
     async def size_route(
         self,
@@ -96,8 +98,11 @@ class HedgeSizingService:
             deduction_asset,
         )
         last_computation: HedgeSizingComputation | None = None
+        order_books = self._order_books or OrderBookService(
+            self._registry, self._routes, stale_seconds=self._settings.market_data_stale_seconds
+        )
         for _ in range(MAX_SOLVER_ATTEMPTS):
-            analysis = await OrderBookService(self._registry, self._routes).analyze_route(
+            analysis = await order_books.analyze_route(
                 route_id,
                 spot_budget=candidate_trade_budget,
                 limit=limit,

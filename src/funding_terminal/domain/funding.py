@@ -123,6 +123,32 @@ class FundingStatistics:
     futures_instrument_id: int | None = None
 
 
+def funding_statistics_quality(
+    statistics: FundingStatistics,
+    *,
+    now: datetime | None = None,
+    settlement_grace_seconds: int = 300,
+) -> DataQuality:
+    if statistics.data_quality in {DataQuality.INSUFFICIENT, DataQuality.STALE}:
+        return statistics.data_quality
+    if statistics.last_event_at is None or statistics.event_count < 2:
+        return DataQuality.INSUFFICIENT
+    evaluated = ensure_utc(now or datetime.now(UTC))
+    latest = ensure_utc(statistics.last_event_at)
+    calculated = ensure_utc(statistics.calculated_at)
+    if latest > evaluated + timedelta(seconds=settlement_grace_seconds):
+        return DataQuality.INSUFFICIENT
+    interval = statistics.funding_interval_hours
+    if interval is None or interval <= ZERO:
+        if statistics.estimated_events_per_day <= ZERO:
+            return DataQuality.INSUFFICIENT
+        interval = HOURS_PER_DAY / statistics.estimated_events_per_day
+    deadline = timedelta(hours=float(interval), seconds=settlement_grace_seconds)
+    if evaluated - latest > deadline or evaluated - calculated > deadline:
+        return DataQuality.STALE
+    return statistics.data_quality
+
+
 @dataclass(frozen=True, slots=True)
 class FundingSyncError:
     symbol: str

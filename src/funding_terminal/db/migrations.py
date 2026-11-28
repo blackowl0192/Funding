@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import asyncpg
 
 from funding_terminal.config import Settings
 from funding_terminal.domain.errors import DatabaseUnavailableError
+
+if TYPE_CHECKING:
+    from funding_terminal.db.database import Database
 
 logger = logging.getLogger(__name__)
 MIGRATION_RE = re.compile(r"^(?P<version>\d+)_.*\.sql$")
@@ -19,6 +24,46 @@ class Migration:
     version: int
     name: str
     path: Path
+
+
+def validate_schema_versions(
+    supported: Iterable[int],
+    applied: Iterable[int],
+    *,
+    require_current: bool = True,
+) -> None:
+    expected = set(supported)
+    actual = set(applied)
+    unknown = actual - expected
+    if unknown:
+        versions = ", ".join(str(item) for item in sorted(unknown))
+        raise DatabaseUnavailableError(
+            f"Database has unsupported migrations: {versions}. "
+            "Use the matching application version."
+        )
+    missing = expected - actual
+    if require_current and missing:
+        versions = ", ".join(str(item) for item in sorted(missing))
+        raise DatabaseUnavailableError(
+            f"Database migrations missing: {versions}. Run python -m funding_terminal migrate."
+        )
+    if actual and any(version < max(actual) for version in missing):
+        raise DatabaseUnavailableError(
+            "Database migration history has gaps; restore or inspect it."
+        )
+
+
+async def check_schema_compatibility(db: Database, migrations_dir: Path) -> None:
+    exists = await db.fetchval("SELECT to_regclass('public.schema_migrations') IS NOT NULL")
+    if not exists:
+        raise DatabaseUnavailableError(
+            "Database schema is missing. Run python -m funding_terminal migrate."
+        )
+    rows = await db.fetch("SELECT version FROM schema_migrations ORDER BY version")
+    validate_schema_versions(
+        (migration.version for migration in discover_migrations(migrations_dir)),
+        (int(row["version"]) for row in rows),
+    )
 
 
 class MigrationRunner:
@@ -53,6 +98,11 @@ class MigrationRunner:
             await self._ensure_table(connection)
             rows = await connection.fetch("SELECT version FROM schema_migrations")
             applied_versions = {int(row["version"]) for row in rows}
+            validate_schema_versions(
+                (migration.version for migration in migrations),
+                applied_versions,
+                require_current=False,
+            )
             applied_now: list[Migration] = []
             for migration in migrations:
                 if migration.version in applied_versions:

@@ -3,12 +3,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from funding_terminal.config import Settings
+from funding_terminal.db.database import Database
 from funding_terminal.domain.enums import Exchange
 from funding_terminal.exchange.base import ExchangeAdapter
 from funding_terminal.exchange.binance.adapter import BinanceExchangeAdapter
 from funding_terminal.exchange.binance.client import BinancePublicClient
 from funding_terminal.exchange.bybit.adapter import BybitExchangeAdapter
 from funding_terminal.exchange.bybit.client import BybitPublicClient
+from funding_terminal.exchange.request_budget import PublicApiBudget
 
 
 class ExchangeAdapterRegistry:
@@ -40,9 +42,18 @@ def build_exchange_registry(
     *,
     binance_client: BinancePublicClient | None = None,
     bybit_client: BybitPublicClient | None = None,
+    db: Database | None = None,
 ) -> ExchangeAdapterRegistry:
-    binance = binance_client or BinancePublicClient(settings)
-    bybit = bybit_client or BybitPublicClient(settings)
+    binance_budget = (
+        PublicApiBudget(db, Exchange.BINANCE, settings.binance_request_interval_seconds)
+        if db is not None else None
+    )
+    bybit_budget = (
+        PublicApiBudget(db, Exchange.BYBIT, settings.bybit_request_interval_seconds)
+        if db is not None else None
+    )
+    binance = binance_client or BinancePublicClient(settings, budget=binance_budget)
+    bybit = bybit_client or BybitPublicClient(settings, budget=bybit_budget)
     return ExchangeAdapterRegistry(
         {
             Exchange.BINANCE: BinanceExchangeAdapter(binance),

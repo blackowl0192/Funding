@@ -242,6 +242,18 @@ def test_insufficient_funding_history_marks_selected_unavailable() -> None:
     assert "Insufficient funding history." in result.warnings
 
 
+def test_stale_funding_blocks_all_economics_scenarios() -> None:
+    result = calculate_strategy_economics(
+        _input(funding_data_quality=DataQuality.STALE),
+        holding_days=Decimal("7"),
+        funding_scenario=FundingScenario.BASE,
+        basis_scenario=BasisScenario.UNCHANGED,
+    )
+    assert result.selected.status == EconomicsStatus.UNAVAILABLE
+    assert all(row.status == EconomicsStatus.UNAVAILABLE for row in result.scenarios)
+    assert "Funding data is stale." in result.warnings
+
+
 def _input(
     *,
     spot_entry_price: Decimal = Decimal("100"),

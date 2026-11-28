@@ -19,7 +19,7 @@ from funding_terminal.exchange.base.models import (
 )
 from funding_terminal.exchange.binance.client import BinancePublicClient
 
-BINANCE_FUNDING_LIMIT = 1000
+BINANCE_FUNDING_LIMIT = 200
 MAX_HISTORY_PAGES = 20
 
 

@@ -21,10 +21,47 @@ OPPORTUNITY_SORT_COLUMNS = {
     "updated": "evaluated_at",
 }
 
+# Freshness in time is checked separately by callers with their configured TTL.
+CURRENT_INPUTS = """
+    configuration_revision = (SELECT revision FROM configuration_revision WHERE id = 1)
+    AND attempt_status = 'COMPLETED'
+    AND EXISTS (
+        SELECT 1 FROM strategy_routes sr
+        JOIN exchange_instruments si ON si.id = sr.spot_instrument_id
+        JOIN exchange_instruments fi ON fi.id = sr.futures_instrument_id
+        JOIN symbols s ON s.id = sr.symbol_id
+        WHERE sr.id = route_opportunities.route_id
+          AND sr.route_status = 'ACTIVE' AND sr.route_eligible
+          AND si.status = 'TRADING' AND si.trading_allowed
+          AND fi.status = 'TRADING' AND fi.trading_allowed
+          AND s.enabled AND s.strategy_eligible
+          AND NOT EXISTS (
+              SELECT 1 FROM market_quotes mq
+              WHERE mq.instrument_id IN (si.id, fi.id) AND NOT mq.is_valid
+          )
+    )
+"""
+
 
 class OpportunityRepository:
     def __init__(self, db: Database) -> None:
         self._db = db
+
+    async def configuration_revision(self) -> int:
+        value = await self._db.fetchval("SELECT revision FROM configuration_revision WHERE id = 1")
+        if value is None:
+            raise RuntimeError("financial configuration revision is missing")
+        return _int(value)
+
+    async def mark_attempts(self, route_ids: Sequence[int], *, error: str | None = None) -> None:
+        await self._db.execute(
+            """
+            UPDATE route_opportunities
+            SET attempt_status = $2, last_attempt_at = NOW(), last_error = $3
+            WHERE route_id = ANY($1::bigint[])
+            """,
+            list(route_ids), "FAILED" if error else "RUNNING", error,
+        )
 
     async def start_run(
         self,
@@ -157,13 +194,18 @@ class OpportunityRepository:
                 liquidity_component,
                 hedge_component,
                 evaluated_at,
+                configuration_revision,
+                holding_days,
+                attempt_status,
+                last_attempt_at,
+                last_error,
                 updated_at
             )
             VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                 $11, $12, $13, $14, $15, $16, $17, $18, $19,
                 $20, $21, $22, $23, $24, $25, $26, $27, $28,
-                $29, $30, $31, $32, NOW()
+                $29, $30, $31, $32, $33, $34, 'COMPLETED', NOW(), NULL, NOW()
             )
             ON CONFLICT (route_id)
             DO UPDATE SET
@@ -198,6 +240,11 @@ class OpportunityRepository:
                 liquidity_component = EXCLUDED.liquidity_component,
                 hedge_component = EXCLUDED.hedge_component,
                 evaluated_at = EXCLUDED.evaluated_at,
+                configuration_revision = EXCLUDED.configuration_revision,
+                holding_days = EXCLUDED.holding_days,
+                attempt_status = 'COMPLETED',
+                last_attempt_at = NOW(),
+                last_error = NULL,
                 updated_at = NOW()
             """,
             tuple(_result_args(result) for result in results),
@@ -206,8 +253,8 @@ class OpportunityRepository:
 
     async def get_by_route_id(self, route_id: int) -> RouteOpportunityResult | None:
         row = await self._db.fetchrow(
-            """
-            SELECT *
+            f"""
+            SELECT *, ({CURRENT_INPUTS}) AS is_current
             FROM route_opportunities
             WHERE route_id = $1
             """,
@@ -276,7 +323,7 @@ class OpportunityRepository:
         order = _order_by(sort, direction)
         rows = await self._db.fetch(
             f"""
-            SELECT *
+            SELECT *, ({CURRENT_INPUTS}) AS is_current
             FROM route_opportunities
             {where}
             ORDER BY {order}
@@ -345,6 +392,7 @@ def _filters(
     if fresh_after is not None:
         params.append(fresh_after)
         clauses.append(f"evaluated_at >= ${len(params)}")
+        clauses.append(f"({CURRENT_INPUTS})")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return where, params
 
@@ -400,6 +448,8 @@ def _result_args(result: RouteOpportunityResult) -> tuple[object, ...]:
         components.liquidity_quality,
         components.hedge_quality,
         result.evaluated_at,
+        result.configuration_revision,
+        result.holding_days,
     )
 
 
@@ -441,6 +491,10 @@ def _result_from_row(row: Mapping[str, object]) -> RouteOpportunityResult:
             hedge_quality=_decimal(row["hedge_component"]),
         ),
         evaluated_at=_datetime(row["evaluated_at"]),
+        configuration_revision=_int(row.get("configuration_revision", 0)),
+        holding_days=_decimal(row.get("holding_days", 7)),
+        is_current=bool(row.get("is_current", False)),
+        last_error=str(row["last_error"]) if row.get("last_error") else None,
     )
 
 

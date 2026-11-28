@@ -9,15 +9,18 @@ import httpx
 
 from funding_terminal.config import Settings
 from funding_terminal.exchange.base.errors import ExchangeAPIError
+from funding_terminal.exchange.request_budget import PublicApiBudget, retry_delay
 
 logger = logging.getLogger(__name__)
 type QueryParams = Mapping[str, str | int | float | bool | None]
 
 
 class BybitPublicClient:
-    def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None) -> None:
+    def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None,
+                 *, budget: PublicApiBudget | None = None) -> None:
         self._settings = settings
         self._client = http_client
+        self._budget = budget
 
     async def get_instruments_info(
         self,
@@ -121,6 +124,8 @@ class BybitPublicClient:
         for attempt in range(1, attempts + 1):
             try:
                 response = await self._request(url, params=params)
+                if response.status_code == 429 and self._budget is not None:
+                    await self._budget.defer(_retry_delay_seconds(response, attempt))
                 if response.status_code == 429 and attempt < attempts:
                     logger.warning("Bybit %s rate limited on attempt %s", label, attempt)
                     await asyncio.sleep(_retry_delay_seconds(response, attempt))
@@ -135,7 +140,15 @@ class BybitPublicClient:
                     await asyncio.sleep(_retry_delay_seconds(response, attempt))
                     continue
                 response.raise_for_status()
-                return response.json()
+                payload = response.json()
+                if isinstance(payload, dict) and payload.get("retCode") in (10006, "10006"):
+                    delay = _retry_delay_seconds(response, attempt)
+                    if self._budget is not None:
+                        await self._budget.defer(delay)
+                    if attempt < attempts:
+                        await asyncio.sleep(delay)
+                        continue
+                return payload
             except (ValueError, httpx.HTTPError, ExchangeAPIError) as exc:
                 last_error = exc
                 logger.warning("Bybit %s request failed on attempt %s: %s", label, attempt, exc)
@@ -149,18 +162,14 @@ class BybitPublicClient:
         *,
         params: QueryParams | None = None,
     ) -> httpx.Response:
-        if self._client is not None:
-            return await self._client.get(url, params=params)
-        timeout = httpx.Timeout(self._settings.bybit_http_timeout_seconds)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            return await client.get(url, params=params)
+        if self._budget is not None:
+            await self._budget.wait()
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self._settings.bybit_http_timeout_seconds)
+            )
+        return await self._client.get(url, params=params)
 
 
 def _retry_delay_seconds(response: httpx.Response, attempt: int) -> float:
-    retry_after = response.headers.get("Retry-After")
-    if retry_after:
-        try:
-            return min(float(retry_after), 5.0)
-        except ValueError:
-            pass
-    return 0.25 * (2 ** (attempt - 1))
+    return retry_delay(response, attempt)

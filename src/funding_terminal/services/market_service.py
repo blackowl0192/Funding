@@ -17,10 +17,11 @@ from funding_terminal.domain.market import (
     calculate_entry_basis_rate,
     estimate_buy_by_quote_budget,
     estimate_sell_by_base_quantity,
+    order_book_is_fresh,
     route_market_snapshot,
 )
 from funding_terminal.domain.routes import ExchangeCapitalAllocation, ExchangeInstrumentRecord
-from funding_terminal.exchange.base.models import BestBidAsk
+from funding_terminal.exchange.base.models import BestBidAsk, OrderBookSnapshot
 from funding_terminal.exchange.registry import ExchangeAdapterRegistry
 from funding_terminal.repositories.exchange_repository import (
     CapitalAllocationRepository,
@@ -191,9 +192,32 @@ class OrderBookService:
         self,
         registry: ExchangeAdapterRegistry,
         routes: StrategyRouteRepository,
+        *, stale_seconds: int = 10,
     ) -> None:
         self._registry = registry
         self._routes = routes
+        self._stale_seconds = stale_seconds
+        self._books: dict[
+            tuple[Exchange, MarketType, str, int], asyncio.Task[OrderBookSnapshot]
+        ] = {}
+        self.request_counts: dict[Exchange, int] = {}
+
+    async def _book(
+        self, exchange: Exchange, market: MarketType, symbol: str, limit: int,
+    ) -> OrderBookSnapshot:
+        key = (exchange, market, symbol, limit)
+        task = self._books.get(key)
+        if (task is not None and task.done() and not task.cancelled()
+            and task.exception() is None
+            and not order_book_is_fresh(task.result(), stale_seconds=self._stale_seconds)):
+            task = None
+        if task is None:
+            self.request_counts[exchange] = self.request_counts.get(exchange, 0) + 1
+            task = asyncio.create_task(
+                self._registry.get(exchange).get_order_book(symbol, market, limit=limit)
+            )
+            self._books[key] = task
+        return await task
 
     async def analyze_route(
         self,
@@ -206,17 +230,12 @@ class OrderBookService:
         if route is None:
             raise FundingTerminalError(f"Route {route_id} not found.")
         spot_book, futures_book = await asyncio.gather(
-            self._registry.get(route.spot_exchange).get_order_book(
-                route.spot_symbol,
-                MarketType.SPOT,
-                limit=limit,
-            ),
-            self._registry.get(route.futures_exchange).get_order_book(
-                route.futures_symbol,
-                MarketType.PERPETUAL,
-                limit=limit,
-            ),
+            self._book(route.spot_exchange, MarketType.SPOT, route.spot_symbol, limit),
+            self._book(route.futures_exchange, MarketType.PERPETUAL, route.futures_symbol, limit),
         )
+        if not all(order_book_is_fresh(book, stale_seconds=self._stale_seconds)
+                   for book in (spot_book, futures_book)):
+            raise FundingTerminalError("Order book is stale or its timestamp is invalid.")
         spot_book = replace(spot_book, instrument_id=route.spot_instrument_id)
         futures_book = replace(futures_book, instrument_id=route.futures_instrument_id)
         spot_estimate = estimate_buy_by_quote_budget(spot_book, spot_budget)

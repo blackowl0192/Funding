@@ -62,6 +62,8 @@ def test_running_pid_belongs_to_app(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     )
     monkeypatch.setattr(runtime_manager, "find_pid_by_port", lambda port: pid)
+    monkeypatch.setattr(runtime_manager, "process_command_line",
+                        lambda pid: f'"{runtime_manager.PYTHON_EXE}" -m funding_terminal run')
     monkeypatch.setattr(
         runtime_manager,
         "check_health",
@@ -98,7 +100,8 @@ def test_health_ok(monkeypatch: pytest.MonkeyPatch) -> None:
             return None
 
         def read(self) -> bytes:
-            return b'{"status":"ok","database":"ok"}'
+            return json.dumps({"status": "ok", "application": "funding-arbitrage-terminal",
+                               "project_root": str(runtime_manager.PROJECT_ROOT)}).encode()
 
     monkeypatch.setattr(
         runtime_manager.urllib.request,
@@ -121,6 +124,24 @@ def test_health_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     result = runtime_manager.check_health(runtime_manager.AppConfig("127.0.0.1", 8000))
 
     assert result.ok is False
+
+
+def test_health_rejects_other_project_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def read(self) -> bytes:
+            return json.dumps({"status": "ok", "application": "funding-arbitrage-terminal",
+                               "project_root": str(tmp_path)}).encode()
+
+    monkeypatch.setattr(runtime_manager.urllib.request, "urlopen", lambda *a, **k: FakeResponse())
+    assert not runtime_manager.check_health(runtime_manager.AppConfig("127.0.0.1", 8000)).ok
 
 
 def test_port_available() -> None:

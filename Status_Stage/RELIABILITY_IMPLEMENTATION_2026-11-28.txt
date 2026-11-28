@@ -1,0 +1,391 @@
+FUNDING ARBITRAGE TERMINAL: ПАКЕТ НАДЁЖНОСТИ
+Дата: 2026-11-28. Основной проект: D:\FUNDING\app.
+Исходная версия D: f772b89, функциональная база до Stage 5.2.
+Промпты и статусы каждого пункта: RELIABILITY_WORK_PLAN_2026-11-28.txt.
+На момент этого технического снимка commit/push не выполнялись.
+Позднее пользователь отдельно запросил публикацию; см. PROJECT_WORK_STATUS_2026-11-28.txt.
+Новая торговая стратегия и отправка ордеров не добавлялись.
+
+1. ВЫБОР ОСНОВНОГО ПРОЕКТА
+D является продолжением истории C:\Users\Lenovo\Desktop\Funding (3ef6b9e).
+Миграции 001-006 совпадают. Desktop-копия отстаёт по коду от подключённой БД.
+Из Desktop перенесена регрессия /symbols; два её исходных локальных изменения
+не перезаписаны. Desktop-копия не удалялась. Для дальнейшей работы использовать D.
+Проверено фактическое импортирование модулей из D и project_root в /live.
+
+2. ВЫПОЛНЕННЫЕ ПУНКТЫ
+0) Консолидация, проверка совместимости схемы, проверенный backup/restore.
+1) Блокировка Economics при STALE/INSUFFICIENT funding; критический sizing
+   остаётся UNAVAILABLE. При частичном или устаревшем выходном стакане полный
+   PnL и close result отсутствуют, а не рассчитываются для всей позиции.
+   Отсутствующие/непроверенные используемые комиссии блокируют расчёт.
+2) Устранено перекрытие канонических ID nullable-полями st.* в funding JOIN.
+   JOIN статистики для legacy symbols использует выбранный Futures instrument.
+   Для prefixed statistics сохраняется реальная биржа, включая Bybit.
+   Качество funding проверяется при чтении с учётом возраста и интервала.
+   Snapshot инструментов и обновление маршрутов транзакционны.
+   Неактивные маршруты сохраняются вместо DELETE с каскадным удалением.
+3) Общие настройки, четыре конечных fee schedules и два allocation-объекта
+   (четыре Spot/Futures баланса) сохраняются одной транзакцией.
+   Триггеры версии конфигурации инвалидируют старые cached opportunities.
+   Смена настроек во время ranking не публикует результат как актуальный.
+4) Отдельный collector: observer, metadata, history/backfill, candidates, ranking.
+   Независимые циклы задач, PostgreSQL advisory locks, durable next_run/checkpoint,
+   heartbeat и восстановление lease после потери соединения.
+   Incremental sync с перекрытием 12h сохранён; полный 30d backfill отделён.
+   Реализованные события восстанавливаются; promised задним числом не создаётся.
+   HTTP clients переиспользуются. Общая очередь/Retry-After cooldown хранится в БД.
+   Binance history pages по 200; Bybit retCode=10006 обрабатывается как throttling.
+5) Переиспользован существующий Stage 5.2: TOP-30 активов по умолчанию,
+   все eligible Futures venues, prefilter до стаканов, BASE/UNCHANGED.
+   Funding-строка передаётся в Economics по Futures instrument, стаканы разделяются
+   между маршрутами/итерациями; проверяется возраст обоих стаканов.
+   Score учитывает фактически выбранный holding period.
+   Ошибка попытки сохраняет прежние цифры для диагностики, но снимает актуальность.
+6) /live, /ready, управление Web/collector, UTF-8 фоновые логи,
+   проверенный Windows lifecycle, закреплённый набор версий зависимостей.
+   Дополнительно устранён реальный live-сбой: нулевой Bid/Ask одного инструмента
+   больше не откатывает весь пакет Binance. Last-good цены сохраняются,
+   невалидная котировка исключается из анализа и текущего cached ranking.
+
+Формулы funding, basis PnL, used capital и fee-only break-even не менялись.
+Объектный broker/exchange/market lookup и проверка только используемых legs
+переиспользованы из D, а не реализованы заново.
+
+3. АРХИТЕКТУРА И ДАННЫЕ
+Публичные adapters Binance/Bybit -> нормализация и проверка -> PostgreSQL ->
+realized funding statistics -> venue evaluations/candidates -> bid/ask + books ->
+VWAP -> hedge sizing -> Strategy Economics -> cached ranking -> Web/CLI.
+Исполнение LONG Spot + SHORT USDT Perpetual остаётся ручным через Tiger.
+Tiger не является источником котировок или funding.
+
+Collector по умолчанию:
+- проверка due jobs и heartbeat: 5s;
+- metadata: 21600s после завершения;
+- observer: 60s после завершения;
+- history и backfill: пакет до 10 инструментов, срок следующей попытки 30s;
+- полный backfill: следующий проход через 24h после окончания сканирования;
+- candidates из сохранённых данных: 300s;
+- ranking: 120s, максимум 30 входных активов по умолчанию.
+History и backfill делят блокировку и выполняются последовательно;
+остальные циклы не ждут их завершения. Фактическая частота зависит от API,
+длительности задачи, очереди и интервала опроса, это не точное wall-clock расписание.
+
+4. МИГРАЦИИ И СОХРАННОСТЬ БД
+001-010 не редактировались.
+011_runtime_reliability.sql:
+- configuration_revision: singleton id/revision/updated_at;
+- statement triggers на trading_settings, exchange_fee_schedules,
+  exchange_capital_allocations;
+- route_opportunities: configuration_revision, holding_days,
+  attempt_status, last_attempt_at, last_error;
+- collector_jobs: name PK, status, timestamps, next_run_at, duration, error,
+  JSONB checkpoint. Старый opportunity cache получает obsolete revision.
+012_public_api_budget.sql: public_api_budget(exchange PK, next_allowed_at).
+013_api_cooldown.sql: public_api_budget.blocked_until.
+014_market_quote_validity.sql: market_quotes.is_valid.
+Новая невалидная котировка не записывается фиктивными нулями. Если last-good
+строка уже существует, её цены/received_at сохраняются, is_valid становится false.
+Корректный следующий пакет восстанавливает is_valid=true.
+Новых secondary indexes не добавлялось; новые служебные таблицы имеют PK.
+
+Все четыре миграции сначала применены к восстановленной проверочной БД,
+затем к основной. При применении 011-013 количество записей в 11 основных
+таблицах до/после совпало. При 014 сохранены все 2350 market_quotes.
+Последующий рост записей вызван работающим collector, а не пересозданием БД.
+
+5. BACKUP И ВОССТАНОВЛЕНИЕ
+Файл:
+D:\FUNDING\app\exports\backups\funding_terminal_20261128_092615_7460e8.backup
+JSON-отчёт лежит рядом с тем же basename.
+SHA256:
+e5acfdcb78f3c12906316658dd3020ce41a5095c8672010dfa42279a56f766e5
+Проверочная БД: funding_terminal_verify_20261128_092615_7460e8.
+pg_dump использовал экспортированный consistent snapshot, pg_restore завершился
+успешно. Совпали количества всех 21 public-таблиц и история 10 миграций.
+Это проверка восстановления и counts, не построчное сравнение checksum таблиц.
+После проверки копия использовалась для миграций, rollback-тестов и live smoke,
+поэтому её текущее содержимое уже не является неизменённым снимком backup.
+Source DB не использовалась как target restore. Дамп и проверочная БД сохранены.
+
+6. ВНЕШНИЕ ENDPOINTS И SOURCE OF TRUTH
+Binance:
+- /api/v3/exchangeInfo, /fapi/v1/exchangeInfo: статус и фильтры инструментов;
+- /fapi/v1/premiumIndex, /fapi/v1/fundingInfo: current funding, next funding,
+  mark/index и текущий интервал;
+- /fapi/v1/fundingRate: realized fundingTime/fundingRate/markPrice;
+- /api/v3/ticker/bookTicker, /fapi/v1/ticker/bookTicker: Bid/Ask и объёмы;
+- /api/v3/depth, /fapi/v1/depth: уровни для VWAP.
+Bybit:
+- /v5/market/instruments-info: Spot/Linear metadata;
+- /v5/market/tickers: quotes, current funding, next funding;
+- /v5/market/funding/history: fundingRateTimestamp/fundingRate;
+- /v5/market/orderbook: bids/asks и timestamp.
+Адаптеры переводят ms timestamps в UTC datetime, ставки сохраняются дробями:
+0.0001 = 0.01% за событие. Realized funding_events являются источником
+исторических statistics; current/promised не подменяют realized events.
+Баланс и конечные комиссии: ручная конфигурация пользователя, не публичный API.
+
+Проверенные документы по ограничениям API:
+https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data
+https://bybit-exchange.github.io/docs/v5/rate-limit
+Ограничения других программ на том же внешнем IP очередь приложения не контролирует.
+
+7. ПРОВЕРКИ
+Финальный pytest: 300 passed, 1 warning, 4.20s.
+Включены настоящие PostgreSQL integration tests в verification DB;
+изменения каждого такого теста откатываются, source DB ими не изменяется.
+Проверены пустой/current-only/частичный/обычный funding JOIN и /symbols,
+venue identity, rollback metadata/routes/settings, cache invalidation,
+частичный exit, stale books/funding, critical sizing, broker fees,
+shared cooldown, lease recovery и независимое polling медленной/быстрой задач.
+Также прошли существующие тесты финансовых формул и price invariance.
+ruff check . --no-cache: All checks passed.
+mypy src: Success: no issues found in 65 source files.
+git diff --check: exit 0; только предупреждения политики LF/CRLF.
+
+Первый прогон обнаружил недоступный общий каталог pytest temp, устаревшие
+fixtures/список миграций и typing для нового optional exit-result.
+Исправления перепроверены; использовались новые runtime/pytest-* basetemp.
+Предупреждение: Starlette TestClient сообщает deprecation использования httpx
+вместо httpx2. Зависимости не переустанавливались.
+
+8. LIVE SMOKE НА ПРОВЕРОЧНОЙ БД
+10 активов для ограниченного funding sync:
+BTC, ADA, CHR, BEL, C98, 1INCH, AGLD, ASTR, ARPA, CKB.
+20 Futures instruments: success=20, failed=0, events_inserted=0,
+events_existing=40, statistics_updated=60, current_updated=20.
+Проверен именно incremental overlap; существующие события не дублированы.
+Observer: confirmed realized=4, captured promised=0, missed promised=8,
+realized_failed=0. Live захват в предрасчётном окне не пришёлся на время smoke;
+capture проверен тестами, а не объявляется подтверждённым live.
+
+TOP-10 ranking использовал фактический список кандидатов из БД после пересчёта,
+а не только эти 10 активов: 18 routes analyzed, 8 positive, 10 negative,
+0 unavailable, 0 errors, duration=19.8843584s.
+Логические запросы: top-of-book=4, books Binance=18, Bybit=10.
+Счётчики books считают adapter calls, не все внутренние HTTP retries.
+
+Пример BTC Binance Spot -> Binance Perp:
+spot budget cap=1000 USDT, leverage=1x, holding=7d;
+sizing=HEDGE_MISMATCH_TOO_HIGH, Economics=UNAVAILABLE;
+Futures Notional=950.3344 USDT, sizing used capital=1949.8575176 USDT.
+Warning явно называет критический sizing. Нулевые внутренние поля
+UNAVAILABLE не интерпретируются как допустимая доходность.
+
+Пример ADA Binance Spot -> Bybit Perp, те же 1000 USDT / 1x / 7d:
+sizing=FEASIBLE, Economics=NEGATIVE;
+Futures Notional=997.36 USDT; Margin=997.36 USDT;
+Used Capital=1997.3586 USDT; entry basis=-0.2056202878684%;
+BASE funding source=Bybit realized 14d mean;
+ожидаемых выплат=7d * 3/d = 21;
+rate приблизительно -0.0000057248 за событие (дробь);
+Funding 7d = 997.36 * (-0.0000057248) * 21 = -0.1199026192 USDT;
+Entry fees=1.39801909 USDT; estimated exit fees=1.39801909 USDT;
+Basis unchanged PnL=0 USDT;
+Net = -0.1199026192 + 0 - 1.39801909 - 1.39801909
+    = -2.9159407992 USDT;
+Return on Used Capital приблизительно -0.14598984875%;
+fee-only break-even отсутствует, поскольку daily funding income отрицателен.
+Показаны округлённые значения фактического smoke. Это прогноз на старых
+ручных параметрах, не фактический PnL аккаунта и не рекомендация сделки.
+
+После live-обнаружения zero Bid/Ask отдельно выполнена успешная синхронизация
+котировок на verification DB: обе биржи success, failed=0,
+quotes_upserted=2276, route_snapshots_updated=1240.
+Карантин плохой котировки и сохранение last-good отдельно доказаны PG-тестом.
+
+9. ОСНОВНАЯ БД: СОГЛАСОВАННЫЙ READ-ONLY СНИМОК
+2026-11-28 12:33:06 Europe/Chisinau (10:33:06 UTC).
+Collector продолжает работать; эти количества не являются вечными константами.
+schema_migrations: 001-014;
+symbols=1190; exchange_instruments=5844; strategy_routes=1259;
+funding_events=343873; funding_current=834; funding_statistics=2502;
+funding_candidates=1190; route_opportunities=170;
+funding_settlement_observations=821; collector_jobs=7.
+Всего записей включает неактивные/исторические объекты.
+Кандидаты: FUNDING_ELIGIBLE=246, REJECTED=944, READY_FOR_ANALYSIS=0 в снимке.
+Последний завершённый ranking:
+COMPLETED; started=10:31:21.863434 UTC; completed=10:32:35.771428 UTC;
+routes_analyzed=67; positive=31; negative=36; unavailable=0; error_count=0.
+Observer: PENDING/PENDING=812; MISSED/CONFIRMED=5; MISSED/NOT_FOUND=4.
+Четыре старых NOT_FOUND не подменялись вымышленными выплатами.
+
+10. ФАКТИЧЕСКИЙ RUNTIME
+http://127.0.0.1:8000
+Liveness: /live, HTTP 200, project_root=D:\FUNDING\app.
+Web PID в последней проверке=25988, collector launcher PID=23540.
+/symbols, /funding, /routes, /settings, /ready: HTTP 200.
+На verification instance 8001 проверены остановка collector без остановки Web
+(/symbols=200, /ready=503), повторный запуск и сохранённые сроки/checkpoints.
+Проверочный Web 8001 остановлен.
+Основной Web и collector оставлены работающими, не привязаны к окну terminal.
+Автозапуск при входе в Windows НЕ установлен по выбору пользователя.
+При остановке detached Web потребовался безопасный forced fallback после timeout;
+collector успешно остановлен через stop-file. Это не тест аварийного выключения ПК.
+
+Новые CLI:
+python -m funding_terminal collector [--once]
+python -m funding_terminal collector-status
+runtime_manager.py start-collector | stop-collector | collector-status
+Обычные start/stop/restart теперь управляют Web и collector.
+Реальный вывод collector-status (UTC timestamps):
+2026-11-28 12:35:07,890 INFO [funding_terminal.db.database] DB connect
+backfill: RUNNING last_success=2026-11-28 10:34:09.876586+00:00 next=2026-11-28 10:34:39.876586+00:00 duration=12.388748 error=None
+candidates: COMPLETED last_success=2026-11-28 10:31:22.516145+00:00 next=2026-11-28 10:36:22.516145+00:00 duration=1.073050 error=None
+heartbeat: RUNNING last_success=2026-11-28 10:35:07.017954+00:00 next=2026-11-28 10:20:13.116868+00:00 duration=None error=None
+history: COMPLETED last_success=2026-11-28 10:34:19.755278+00:00 next=2026-11-28 10:34:49.755278+00:00 duration=4.861363 error=None
+metadata: COMPLETED last_success=2026-11-28 10:20:32.445206+00:00 next=2026-11-28 16:20:32.445206+00:00 duration=19.242509 error=None
+observer: COMPLETED last_success=2026-11-28 10:34:13.793405+00:00 next=2026-11-28 10:35:13.793405+00:00 duration=9.029624 error=None
+ranking: RUNNING last_success=2026-11-28 10:32:35.774231+00:00 next=2026-11-28 10:34:35.774231+00:00 duration=74.337996 error=None
+
+11. ОГРАНИЧЕНИЯ И НЕПОДТВЕРЖДЁННОЕ
+- Новые балансы, окончательные maker/taker комиссии и плечо пользователь
+  согласился предоставить, но чисел пока нет. Существующие значения и
+  fee_review_required не менялись. Унаследованные review flags=false
+  не означают, что мы сверили условия Tiger или private account.
+- Автоордеров, синхронизации private account, контроля реального исполнения,
+  гарантий future funding, borrow/transfer costs и liquidation model нет.
+- Forecast использует historical mean и текущую оценку частоты выплат.
+  Изменение интервалов и будущих ставок может нарушить этот прогноз.
+  Candidate Funding Score остаётся прежней эвристикой; сопоставимость
+  per-event strength при разных интервалах требует отдельного review.
+- Break-even по-прежнему fee-only, не полная окупаемость с adverse basis.
+  Estimated exit fees не равны будущим фактическим комиссиям выхода.
+- Cached ranking живёт по своему TTL (по умолчанию 300s), bid/ask/books имеют
+  короткий TTL (10s). Для ручного исполнения требуется новый анализ выбранного
+  маршрута; свежий cache не является резервированием объёма или цены.
+- READY_FOR_ANALYSIS зависит от сохранённой оценки и короткого TTL котировок;
+  асинхронные циклы могут давать 0 READY при наличии analyzable маршрутов.
+- Предрасчётный live capture в settlement window, длительный outage PostgreSQL,
+  реальный reboot/sleep Windows и полный повторный суточный backfill за все
+  инструменты не прогонялись как длительные end-to-end эксперименты.
+  Recovery/lease/capture подтверждены адресными тестами; batches и restart live.
+- Backfill пакетный: накопленная неполнота исправляется не мгновенно.
+  Promised во время offline восстановить невозможно.
+- Четыре NOT_FOUND observer требуют отдельной проверки времени/инструмента/API.
+- /health и существующий dashboard ещё выполняют внешние dependency probes;
+  /live и /ready от бирж не зависят. Это оставшийся performance TODO.
+- Копия БД для проверки, дамп и runtime test-temp сохранены; retention/очистка
+  не автоматизированы. Constraints фиксируют версии, но не hashes/wheel архив.
+- Система предназначена для локального использования без публичного expose.
+  Полная финансовая готовность не заявляется до проверки пользовательских fees,
+  капиталов и ограничений риска.
+
+12. ИЗМЕНЁННЫЕ И НОВЫЕ ФАЙЛЫ / GIT
+Ниже исторический git status --short до публикации. В момент снимка изменения unstaged.
+В Desktop-копии по-прежнему только два её исходных локальных изменения.
+ M README.md
+ M scripts/runtime_manager.py
+ M scripts/setup_local.ps1
+ M src/funding_terminal/__main__.py
+ M src/funding_terminal/config.py
+ M src/funding_terminal/db/database.py
+ M src/funding_terminal/db/migrations.py
+ M src/funding_terminal/domain/funding.py
+ M src/funding_terminal/domain/market.py
+ M src/funding_terminal/domain/opportunities.py
+ M src/funding_terminal/domain/strategy_economics.py
+ M src/funding_terminal/exchange/binance/adapter.py
+ M src/funding_terminal/exchange/binance/client.py
+ M src/funding_terminal/exchange/bybit/client.py
+ M src/funding_terminal/exchange/registry.py
+ M src/funding_terminal/main.py
+ M src/funding_terminal/repositories/candidate_repository.py
+ M src/funding_terminal/repositories/exchange_repository.py
+ M src/funding_terminal/repositories/funding_repository.py
+ M src/funding_terminal/repositories/market_repository.py
+ M src/funding_terminal/repositories/opportunity_repository.py
+ M src/funding_terminal/repositories/settings_repository.py
+ M src/funding_terminal/repositories/symbol_repository.py
+ M src/funding_terminal/services/exchange_service.py
+ M src/funding_terminal/services/funding_candidate_service.py
+ M src/funding_terminal/services/funding_observer_service.py
+ M src/funding_terminal/services/funding_persistence_service.py
+ M src/funding_terminal/services/funding_service.py
+ M src/funding_terminal/services/hedge_sizing_service.py
+ M src/funding_terminal/services/market_service.py
+ M src/funding_terminal/services/opportunity_service.py
+ M src/funding_terminal/services/strategy_economics_service.py
+ M src/funding_terminal/web/routes.py
+ M src/funding_terminal/web/templates/route_detail.html
+ M src/funding_terminal/web/templates/routes.html
+ M tests/test_funding_persistence_service.py
+ M tests/test_funding_services.py
+ M tests/test_hedge_sizing_service.py
+ M tests/test_market_services.py
+ M tests/test_migrations.py
+ M tests/test_opportunity_service.py
+ M tests/test_runtime_manager.py
+ M tests/test_strategy_economics.py
+ M tests/test_strategy_economics_service.py
+ M tests/test_web_routes.py
+?? Status_Stage/RELIABILITY_WORK_PLAN_2026-11-28.txt
+?? constraints-windows-py314.txt
+?? migrations/011_runtime_reliability.sql
+?? migrations/012_public_api_budget.sql
+?? migrations/013_api_cooldown.sql
+?? migrations/014_market_quote_validity.sql
+?? scripts/verify_database_backup.py
+?? src/funding_terminal/exchange/request_budget.py
+?? src/funding_terminal/services/collector_service.py
+?? src/funding_terminal/services/financial_settings_service.py
+?? src/funding_terminal/services/readiness_service.py
+?? tests/test_backup_guard.py
+?? tests/test_funding_freshness.py
+?? tests/test_funding_join_regression.py
+?? tests/test_postgres_integration.py
+?? tests/test_request_recovery.py
+?? tests/test_schema_compatibility.py
+?? Status_Stage/RELIABILITY_IMPLEMENTATION_2026-11-28.txt
+
+git diff --stat (не включает untracked новые файлы):
+ README.md                                          |  54 +++++++++-
+ scripts/runtime_manager.py                         | 112 ++++++++++++++++++---
+ scripts/setup_local.ps1                            |   3 +-
+ src/funding_terminal/__main__.py                   |  48 ++++++++-
+ src/funding_terminal/config.py                     |   8 ++
+ src/funding_terminal/db/database.py                |  28 +++++-
+ src/funding_terminal/db/migrations.py              |  50 +++++++++
+ src/funding_terminal/domain/funding.py             |  26 +++++
+ src/funding_terminal/domain/market.py              |  11 ++
+ src/funding_terminal/domain/opportunities.py       |   4 +
+ src/funding_terminal/domain/strategy_economics.py  |   2 +
+ src/funding_terminal/exchange/binance/adapter.py   |   2 +-
+ src/funding_terminal/exchange/binance/client.py    |  32 +++---
+ src/funding_terminal/exchange/bybit/client.py      |  37 ++++---
+ src/funding_terminal/exchange/registry.py          |  15 ++-
+ src/funding_terminal/main.py                       |  14 ++-
+ .../repositories/candidate_repository.py           |   4 +-
+ .../repositories/exchange_repository.py            |  56 +++++++----
+ .../repositories/funding_repository.py             |  50 ++++++++-
+ .../repositories/market_repository.py              |  45 ++++++---
+ .../repositories/opportunity_repository.py         |  62 +++++++++++-
+ .../repositories/settings_repository.py            |   4 +-
+ .../repositories/symbol_repository.py              |   9 +-
+ src/funding_terminal/services/exchange_service.py  |  13 +--
+ .../services/funding_candidate_service.py          |   8 ++
+ .../services/funding_observer_service.py           |  10 ++
+ .../services/funding_persistence_service.py        |  50 +++++++--
+ src/funding_terminal/services/funding_service.py   |  18 +++-
+ .../services/hedge_sizing_service.py               |   7 +-
+ src/funding_terminal/services/market_service.py    |  41 ++++++--
+ .../services/opportunity_service.py                |  72 +++++++++++--
+ .../services/strategy_economics_service.py         |  15 ++-
+ src/funding_terminal/web/routes.py                 |  39 +++++--
+ .../web/templates/route_detail.html                |   5 +-
+ src/funding_terminal/web/templates/routes.html     |   2 +-
+ tests/test_funding_persistence_service.py          |  49 +++++++++
+ tests/test_funding_services.py                     |  13 +++
+ tests/test_hedge_sizing_service.py                 |  21 +++-
+ tests/test_market_services.py                      |   7 +-
+ tests/test_migrations.py                           |   4 +
+ tests/test_opportunity_service.py                  |  13 +++
+ tests/test_runtime_manager.py                      |  23 ++++-
+ tests/test_strategy_economics.py                   |  12 +++
+ tests/test_strategy_economics_service.py           |   2 +-
+ tests/test_web_routes.py                           |  22 ++++
+ 45 files changed, 964 insertions(+), 158 deletions(-)
+
+Отчёт и промпты являются обычными UTF-8 TXT. После проверки код не менялся;
+последующие записи БД выполняет оставленный collector по своему расписанию.

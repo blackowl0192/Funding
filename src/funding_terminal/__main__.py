@@ -10,7 +10,7 @@ import uvicorn
 
 from funding_terminal.config import Settings, get_settings
 from funding_terminal.db.database import Database
-from funding_terminal.db.migrations import MigrationRunner
+from funding_terminal.db.migrations import MigrationRunner, check_schema_compatibility
 from funding_terminal.domain.enums import (
     BasisScenario,
     Exchange,
@@ -26,6 +26,7 @@ from funding_terminal.domain.models import DashboardStats, TradingSettings
 from funding_terminal.domain.routes import ExchangeCapitalAllocation, FeeSchedule
 from funding_terminal.exchange.binance.client import BinancePublicClient
 from funding_terminal.exchange.registry import ExchangeAdapterRegistry, build_exchange_registry
+from funding_terminal.exchange.request_budget import PublicApiBudget
 from funding_terminal.main import setup_logging
 from funding_terminal.repositories.candidate_repository import FundingCandidateRepository
 from funding_terminal.repositories.exchange_repository import (
@@ -49,6 +50,7 @@ from funding_terminal.repositories.market_repository import (
 from funding_terminal.repositories.opportunity_repository import OpportunityRepository
 from funding_terminal.repositories.settings_repository import SettingsRepository
 from funding_terminal.repositories.symbol_repository import SymbolRepository
+from funding_terminal.services.collector_service import CollectorService
 from funding_terminal.services.exchange_service import (
     InstrumentSyncService,
     RouteGenerationService,
@@ -141,6 +143,9 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("check-db")
     subparsers.add_parser("check-binance")
     subparsers.add_parser("check-bybit")
+    collector_parser = subparsers.add_parser("collector")
+    collector_parser.add_argument("--once", action="store_true")
+    subparsers.add_parser("collector-status")
     import_parser = subparsers.add_parser(
         "import-universe",
         help=argparse.SUPPRESS,
@@ -301,7 +306,10 @@ def _exchange_choices() -> list[str]:
 async def _check_run_database(settings: Settings) -> None:
     db = Database(settings.database_url)
     await db.connect()
-    await db.close()
+    try:
+        await check_schema_compatibility(db, settings.migrations_dir)
+    finally:
+        await db.close()
 
 
 async def _run_async(args: argparse.Namespace, settings: Settings) -> int:
@@ -335,9 +343,34 @@ async def _run_async(args: argparse.Namespace, settings: Settings) -> int:
 
     db = Database(settings.database_url)
     await db.connect()
-    client = BinancePublicClient(settings)
-    registry = build_exchange_registry(settings, binance_client=client)
     try:
+        await check_schema_compatibility(db, settings.migrations_dir)
+    except Exception:
+        await db.close()
+        raise
+    client = BinancePublicClient(settings, budget=PublicApiBudget(
+        db, Exchange.BINANCE, settings.binance_request_interval_seconds
+    ))
+    registry = build_exchange_registry(settings, binance_client=client, db=db)
+    try:
+        if args.command == "collector":
+            await CollectorService(
+                db, registry, settings, _candidate_discovery_service(db, registry, settings),
+                _funding_observer_service(db, registry, settings),
+                _opportunity_service(db, registry, settings),
+            ).run(once=args.once)
+            return 0
+        if args.command == "collector-status":
+            rows = await db.fetch("SELECT * FROM collector_jobs ORDER BY name")
+            for row in rows:
+                print(
+                    f"{row['name']}: {row['status']} last_success={row['last_success_at']} "
+                    f"next={row['next_run_at']} duration={row['duration_seconds']} "
+                    f"error={row['error']}"
+                )
+            if not rows:
+                print("collector: not started")
+            return 0
         if args.command == "check-db":
             ok = await db.health_check()
             print(f"database: {'OK' if ok else 'ERROR'}")
@@ -893,7 +926,7 @@ def _funding_sync_service(
     current = FundingCurrentRepository(db)
     statistics = FundingStatisticsRepository(db)
     sync_state = FundingSyncRepository(db)
-    return MultiExchangeFundingSyncService(sync_state, events, current, statistics, registry)
+    return MultiExchangeFundingSyncService(sync_state, events, current, statistics, registry, db=db)
 
 
 def _funding_observer_service(
@@ -914,8 +947,10 @@ def _funding_observer_service(
             current_repo,
             FundingStatisticsRepository(db),
             registry,
+            db=db,
         ),
         settings,
+        db=db,
     )
 
 
@@ -941,12 +976,14 @@ def _candidate_discovery_service(
             current_repo,
             statistics_repo,
             registry,
+            db=db,
         ),
         funding_statistics=statistics_repo,
         funding_sync_repo=sync_repo,
         fee_schedules=FeeScheduleRepository(db),
         capital_allocations=CapitalAllocationRepository(db),
         route_markets=RouteMarketSnapshotRepository(db),
+        db=db,
     )
 
 
@@ -969,6 +1006,7 @@ def _opportunity_service(
         funding_statistics=FundingStatisticsRepository(db),
         funding_sync=FundingSyncRepository(db),
         opportunities=OpportunityRepository(db),
+        db=db,
     )
 
 

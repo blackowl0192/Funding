@@ -7,6 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from time import perf_counter
 
 from funding_terminal.config import Settings
+from funding_terminal.db.database import Database, optional_job_lock
 from funding_terminal.domain.enums import (
     CandidateRefreshStatus,
     CandidateRejectionReason,
@@ -80,6 +81,7 @@ class FundingCandidateDiscoveryService:
         fee_schedules: FeeScheduleRepository,
         capital_allocations: CapitalAllocationRepository,
         route_markets: RouteMarketSnapshotRepository,
+        db: Database | None = None,
     ) -> None:
         self._settings = settings
         self._registry = registry
@@ -94,12 +96,18 @@ class FundingCandidateDiscoveryService:
         self._fee_schedules = fee_schedules
         self._capital_allocations = capital_allocations
         self._route_markets = route_markets
+        self._db = db
 
     async def refresh(
         self,
         *,
         exchanges: Sequence[Exchange] | None = None,
     ) -> CandidateRefreshResult:
+        async with (optional_job_lock(self._db, "metadata"),
+                    optional_job_lock(self._db, "candidates")):
+            return await self._refresh(exchanges=exchanges)
+
+    async def _refresh(self, *, exchanges: Sequence[Exchange] | None) -> CandidateRefreshResult:
         started = perf_counter()
         evaluated_at = datetime.now(UTC)
         run = await self._candidates.start_run()

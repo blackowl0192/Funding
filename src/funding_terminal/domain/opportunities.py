@@ -50,6 +50,10 @@ class RouteOpportunityResult:
     reason_codes: tuple[OpportunityReasonCode, ...]
     score_components: OpportunityScoreComponents
     evaluated_at: datetime
+    configuration_revision: int = 0
+    holding_days: Decimal = Decimal("7")
+    is_current: bool = False
+    last_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

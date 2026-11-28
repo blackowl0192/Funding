@@ -63,7 +63,7 @@
         <strong>{{ opportunity.opportunity_status|status_ru }}</strong>
       </div>
       <div>
-        <span>Expected 7d Net Result</span>
+        <span>Ожидаемый результат за {{ opportunity.holding_days|days }}</span>
         <strong class="mono {% if opportunity.expected_net_result and opportunity.expected_net_result > 0 %}positive{% elif opportunity.expected_net_result and opportunity.expected_net_result < 0 %}negative{% endif %}">
           {{ opportunity.expected_net_result|money }}
         </strong>
@@ -242,7 +242,8 @@
         <tr><td>Futures PnL</td><td class="mono">{{ exit_preview.futures_pnl|money }}</td></tr>
         <tr><td>Расчетный фандинг с момента входа</td><td class="mono">{{ exit_preview.estimated_funding_since_entry|money }}</td></tr>
         <tr><td>Комиссии выхода</td><td class="mono">{{ exit_preview.exit_fees|money }}</td></tr>
-        <tr><td>Оценка результата закрытия</td><td class="mono {% if exit_preview.estimated_close_result > 0 %}positive{% elif exit_preview.estimated_close_result < 0 %}negative{% endif %}">{{ exit_preview.estimated_close_result|money }}</td></tr>
+        <tr><td>Статус полного закрытия</td><td>{{ exit_preview.status|status_ru }}</td></tr>
+        <tr><td>Оценка результата закрытия</td><td class="mono {% if exit_preview.estimated_close_result is not none and exit_preview.estimated_close_result > 0 %}positive{% elif exit_preview.estimated_close_result is not none and exit_preview.estimated_close_result < 0 %}negative{% endif %}">{{ exit_preview.estimated_close_result|money }}</td></tr>
         <tr><td>Возраст market data</td><td class="mono">{{ exit_preview.market_data_age_seconds|seconds }}</td></tr>
       </tbody>
     </table>

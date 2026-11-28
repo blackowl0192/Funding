@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from funding_terminal.domain.enums import (
+    EconomicsStatus,
     Exchange,
     ExecutionBroker,
     ExecutionMode,
@@ -13,6 +15,7 @@ from funding_terminal.domain.enums import (
     MarketType,
     RouteStatus,
 )
+from funding_terminal.domain.errors import FundingTerminalError
 from funding_terminal.domain.funding import (
     DataQuality,
     FundingEvent,
@@ -85,6 +88,52 @@ async def test_exit_preview_uses_spot_bids_and_futures_asks_for_cross_exchange_r
     assert preview.estimated_funding_since_entry == Decimal("0.0800")
     assert preview.exit_fees == Decimal("0.1500")
     assert preview.estimated_close_result == Decimal("1.9300")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("spot", "futures"), [("10", "10"), ("10", "1"), ("1", "10")])
+async def test_partial_exit_never_reports_full_position_profit(spot: str, futures: str) -> None:
+    position = PositionContext(
+        opened_at=None,
+        spot_quantity=Decimal(spot),
+        futures_quantity=Decimal(futures),
+        spot_entry_price=Decimal("98"),
+        futures_entry_price=Decimal("103"),
+        entry_basis=Decimal("0"),
+    )
+    preview = await FundingPersistenceService(
+        FakeRouteRepo(), FakeSettingsRepo(), FakeEventRepo(), FakeCurrentRepo(),
+        FakeStatisticsRepo(), FakeFeeRepo(), FakeRegistry(),  # type: ignore[arg-type]
+    ).exit_preview(1, position=position, evaluated_at=NOW)
+
+    assert preview.status == EconomicsStatus.UNAVAILABLE
+    assert preview.estimated_close_result is None
+    assert preview.spot_pnl is None
+    assert preview.futures_pnl is None
+    assert preview.warnings
+    if spot == futures == "10":
+        assert preview.spot_exit.filled_base_quantity == Decimal("2")
+        assert preview.futures_exit.filled_base_quantity == Decimal("2")
+        assert preview.exit_fees == Decimal("0.3000")
+
+
+@pytest.mark.asyncio
+async def test_unreviewed_exit_fees_are_rejected() -> None:
+    class UnreviewedFees(FakeFeeRepo):
+        async def list_schedules(self):
+            return tuple(
+                replace(row, fee_review_required=True) for row in await super().list_schedules()
+            )
+
+    position = PositionContext(
+        None, Decimal("1"), Decimal("1"), Decimal("98"), Decimal("103"), Decimal("0")
+    )
+
+    with pytest.raises(FundingTerminalError, match="FEE_SCHEDULE_REVIEW_REQUIRED"):
+        await FundingPersistenceService(
+            FakeRouteRepo(), FakeSettingsRepo(), FakeEventRepo(), FakeCurrentRepo(),
+            FakeStatisticsRepo(), UnreviewedFees(), FakeRegistry(),  # type: ignore[arg-type]
+        ).exit_preview(1, position=position, evaluated_at=NOW)
 
 
 class FakeRouteRepo:

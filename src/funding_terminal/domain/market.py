@@ -82,6 +82,17 @@ def calculate_spread_rate(bid: Decimal | None, ask: Decimal | None) -> Decimal |
     return (ask - bid) / mid
 
 
+def order_book_is_fresh(
+    book: OrderBookSnapshot, *, stale_seconds: int, now: datetime | None = None,
+) -> bool:
+    evaluated_at = ensure_utc(now or datetime.now(UTC))
+    timestamps = (book.received_at, book.exchange_timestamp)
+    return all(
+        -5 <= (evaluated_at - ensure_utc(timestamp)).total_seconds() <= stale_seconds
+        for timestamp in timestamps if timestamp is not None
+    )
+
+
 def calculate_entry_basis_rate(
     *,
     spot_entry_price: Decimal | None,

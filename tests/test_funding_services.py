@@ -127,6 +127,19 @@ class FakeAnalytics:
         return 3
 
 
+async def test_backfill_requests_full_window_even_if_latest_event_exists() -> None:
+    latest = FundingEvent(
+        symbol_id=1, futures_symbol="BTCUSDT", funding_time=NOW,
+        funding_rate=Decimal("0.0001"),
+    )
+    client = FakeFundingClient()
+    service = FundingHistoryService(
+        client, FakeEventRepo(latest), FakeSyncRepo(), FakeAnalytics()
+    )  # type: ignore[arg-type]
+    await service.sync_symbol(BTC, days=30, now=NOW, backfill=True)
+    assert client.history_calls[0]["start"] == int((NOW - timedelta(days=30)).timestamp() * 1000)
+
+
 def payload_event(symbol: str, funding_time: datetime, rate: str = "0.0001") -> dict[str, object]:
     return {
         "symbol": symbol,

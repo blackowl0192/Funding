@@ -1,0 +1,50 @@
+Funding Terminal: reliability implementation
+Canonical project: D:\FUNDING\app
+Baseline: f772b89. Initial schema: migrations 1-10. Current schema: 1-14.
+Implementation was completed without commit/push. Preserve Desktop copy and local changes.
+User authorized commit/push separately after item 6 on 2026-11-28.
+Development stops after item 6; no subsequent functional stage is started.
+
+[DONE] 0. Consolidation
+Prompt: Verify runtime/import paths, port the Desktop /symbols regression fix,
+check schema compatibility, and verify a backup restore in a separate test DB.
+Acceptance: one canonical runtime; restored data verified; production untouched
+during backup verification, then explicitly migrated with row counts preserved.
+
+[DONE] 1. Financial safety
+Prompt: Block full exit results on partial depth; reject critical sizing, stale
+funding, and missing/unreviewed fees. Preserve zero/negative rates and valid math.
+
+[DONE] 2. Identity and atomic metadata
+Prompt: Correct SQL aliases, pagination and futures venue metadata. Publish
+metadata/routes atomically and preserve valid state on failed refresh.
+
+[DONE] 3. Shared settings
+Prompt: Reuse final fees and four venue/market balances. Check only used route
+legs and invalidate opportunity results after input/settings changes.
+
+[DONE] 4. Collector and recovery
+Prompt: Reuse sync/observer services in one Windows collector with durable jobs,
+checkpoints, locks, backfill, retries and bounded public API calls. Never invent
+missed promised funding; recover realized events after restart or sleep.
+
+[DONE] 5. Ranking verification
+Prompt: Reuse Stage 5.2 for top-30 candidate assets and all eligible futures
+venues. Prefilter before books; use fresh shared inputs, sizing and BASE/UNCHANGED
+economics. Preserve last valid diagnostics without publishing stale results.
+
+[DONE] 6. Operations and validation
+Prompt: Expose worker/sync/freshness/error state; verify Windows lifecycle.
+Run targeted checks, then one final full pytest/ruff/mypy, PostgreSQL integration,
+and controlled top-10 smoke. Report limitations and DB effects.
+
+Evidence: migrations 001-006 identical; D is a descendant of C baseline;
+canonical venv imports D:\FUNDING\app\src; initial canonical tree clean.
+
+Final evidence: 300 tests passed, including rollback-isolated PostgreSQL tests;
+ruff check . clean; mypy src clean (65 files). Migrations 11-14 applied after
+verification on a restored database. Main runtime verified on localhost:8000.
+Manual Windows startup retained by user choice. Publication is a separate user request.
+See RELIABILITY_IMPLEMENTATION_2026-11-28.txt for actual data and limitations.
+Financial parameters: awaiting user's four balances, final fees and leverage;
+existing financial values and fee-review flags were not changed automatically.

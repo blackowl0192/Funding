@@ -101,8 +101,7 @@ if (-not (Test-Path -LiteralPath $PythonExe)) {
 }
 
 Write-Step "Installing dependencies"
-& $PythonExe -m pip install --upgrade pip
-& $PythonExe -m pip install -e ".[dev]"
+& $PythonExe -m pip install -e ".[dev]" -c constraints-windows-py314.txt
 & $PythonExe --version
 
 Write-Step "PostgreSQL"

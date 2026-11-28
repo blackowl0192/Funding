@@ -7,9 +7,18 @@ from typing import Any
 
 import asyncpg
 
-from funding_terminal.domain.errors import DatabaseUnavailableError
+from funding_terminal.domain.errors import DatabaseUnavailableError, FundingTerminalError
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def optional_job_lock(db: Database | None, name: str) -> AsyncIterator[None]:
+    if db is None:
+        yield
+    else:
+        async with db.job_lock(name):
+            yield
 
 
 class Database:
@@ -65,6 +74,23 @@ class Database:
         pool = self._require_pool()
         async with pool.acquire() as connection, connection.transaction():
             yield connection
+
+    @asynccontextmanager
+    async def job_lock(self, name: str) -> AsyncIterator[asyncpg.Connection]:
+        pool = self._require_pool()
+        async with pool.acquire() as connection:
+            locked = await connection.fetchval(
+                "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", f"funding:{name}"
+            )
+            if not locked:
+                raise FundingTerminalError(f"Job already running: {name}")
+            try:
+                yield connection
+            finally:
+                if not connection.is_closed():
+                    await connection.execute(
+                        "SELECT pg_advisory_unlock(hashtextextended($1, 0))", f"funding:{name}"
+                    )
 
     async def fetch(self, query: str, *args: object) -> Sequence[asyncpg.Record]:
         pool = self._require_pool()

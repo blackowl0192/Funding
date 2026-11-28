@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -14,6 +15,7 @@ from funding_terminal.domain.enums import (
     MarketType,
     RouteStatus,
 )
+from funding_terminal.domain.market import order_book_is_fresh
 from funding_terminal.domain.routes import (
     ExchangeCapitalAllocation,
     ExchangeInstrumentRecord,
@@ -22,6 +24,7 @@ from funding_terminal.domain.routes import (
 )
 from funding_terminal.exchange.base.models import OrderBookLevel, OrderBookSnapshot
 from funding_terminal.services.hedge_sizing_service import HedgeSizingService
+from funding_terminal.services.market_service import OrderBookService
 
 
 class FakeRouteRepo:
@@ -148,6 +151,22 @@ class FakeRegistry:
 
     def get(self, exchange: Exchange):
         return self.adapters[exchange]
+
+
+async def test_order_books_are_shared_across_sizing_attempts() -> None:
+    books = OrderBookService(FakeRegistry(), FakeRouteRepo())  # type: ignore[arg-type]
+    first = await books.analyze_route(1, spot_budget=Decimal("3000"))
+    second = await books.analyze_route(1, spot_budget=Decimal("1000"))
+    assert first.spot.received_at == second.spot.received_at
+    assert books.request_counts == {Exchange.BINANCE: 1, Exchange.BYBIT: 1}
+    assert second.spot_estimate.quote_used == Decimal("1000")
+
+
+async def test_stale_exchange_timestamp_is_not_masked_by_recent_receipt() -> None:
+    book = await FakeAdapter(Exchange.BINANCE).get_order_book("ADAUSDT", MarketType.SPOT)
+    stale = replace(book, exchange_timestamp=datetime.now(UTC) - timedelta(seconds=60))
+    assert order_book_is_fresh(book, stale_seconds=10)
+    assert not order_book_is_fresh(stale, stale_seconds=10)
 
 
 @pytest.mark.asyncio

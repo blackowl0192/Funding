@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from funding_terminal.domain.enums import Exchange, ExecutionBroker, MarketType, RouteStatus
+from funding_terminal.domain.errors import FundingTerminalError
 from funding_terminal.domain.funding import format_ratio_percent
 from funding_terminal.domain.routes import (
     ExchangeAvailability,
@@ -66,15 +67,11 @@ class InstrumentSyncService:
             try:
                 spot = tuple(await adapter.get_spot_instruments())
                 perpetual = tuple(await adapter.get_perpetual_instruments())
-                await self._instruments.deactivate_exchange_market(
-                    adapter.exchange,
-                    MarketType.SPOT,
+                if not spot or not perpetual:
+                    raise FundingTerminalError("Incomplete metadata snapshot; previous state kept.")
+                upserted = await self._instruments.replace_snapshot(
+                    adapter.exchange, (*spot, *perpetual)
                 )
-                await self._instruments.deactivate_exchange_market(
-                    adapter.exchange,
-                    MarketType.PERPETUAL,
-                )
-                upserted = await self._instruments.upsert_many((*spot, *perpetual))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("instrument sync failed exchange=%s error=%s", adapter.exchange, exc)
                 failed += 1

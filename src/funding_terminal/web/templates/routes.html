@@ -123,7 +123,7 @@
         {% for item in opportunities %}
           {% set total_slippage = item.spot_slippage + item.futures_slippage if item.spot_slippage is not none and item.futures_slippage is not none else none %}
           {% set used_capital = item.spot_capital_used + item.futures_margin_used if item.spot_capital_used is not none and item.futures_margin_used is not none else none %}
-          {% set is_stale = item.evaluated_at < opportunity_stale_after %}
+          {% set is_stale = item.evaluated_at < opportunity_stale_after or not item.is_current %}
           <tr>
             <td class="mono">
               {{ item.asset }}

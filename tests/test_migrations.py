@@ -27,6 +27,10 @@ def test_project_migrations_include_capital_and_fee_model() -> None:
         8,
         9,
         10,
+        11,
+        12,
+        13,
+        14,
     ]
     assert migrations[1].name == "002_capital_and_fee_model.sql"
     assert migrations[2].name == "003_funding_analytics.sql"

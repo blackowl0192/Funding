@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -127,6 +128,10 @@ class FakeRegistry:
 
 
 class FakeDb:
+    @asynccontextmanager
+    async def transaction(self):
+        yield self
+
     def __init__(self, rows=()) -> None:  # noqa: ANN001
         self.executed = ()
         self.rows = tuple(rows)
@@ -363,5 +368,5 @@ def _book(
         bids=tuple(OrderBookLevel(Decimal(price), Decimal(quantity)) for price, quantity in bids),
         asks=tuple(OrderBookLevel(Decimal(price), Decimal(quantity)) for price, quantity in asks),
         exchange_timestamp=None,
-        received_at=NOW,
+        received_at=datetime.now(UTC),
     )

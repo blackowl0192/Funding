@@ -184,10 +184,15 @@ class SymbolRepository:
                    exchange,
                    last_checked_at
             FROM symbols
+            LEFT JOIN (
+                SELECT symbol_id, best_futures_instrument_id FROM funding_candidates
+            ) fc ON fc.symbol_id = symbols.id
             LEFT JOIN funding_statistics fs14
-                ON fs14.symbol_id = symbols.id AND fs14.window_days = 14
+                ON fs14.futures_instrument_id = fc.best_futures_instrument_id
+               AND fs14.window_days = 14
             LEFT JOIN funding_statistics fs30
-                ON fs30.symbol_id = symbols.id AND fs30.window_days = 30
+                ON fs30.futures_instrument_id = fc.best_futures_instrument_id
+               AND fs30.window_days = 30
             {where}
             ORDER BY {order_column} {order_direction}, base_asset ASC
             LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}

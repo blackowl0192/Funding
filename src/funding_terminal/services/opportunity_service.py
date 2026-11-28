@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from time import perf_counter
 
 from funding_terminal.config import Settings
+from funding_terminal.db.database import Database
 from funding_terminal.domain.enums import (
     BasisScenario,
     CandidateStatus,
@@ -22,6 +23,7 @@ from funding_terminal.domain.enums import (
     OpportunityStatus,
 )
 from funding_terminal.domain.errors import FundingTerminalError
+from funding_terminal.domain.funding import DataQuality, FundingTableRow, funding_statistics_quality
 from funding_terminal.domain.funding_candidates import (
     FundingCandidate,
     FundingCandidateVenueEvaluation,
@@ -56,6 +58,7 @@ from funding_terminal.repositories.market_repository import (
 )
 from funding_terminal.repositories.opportunity_repository import OpportunityRepository
 from funding_terminal.repositories.settings_repository import SettingsRepository
+from funding_terminal.services.funding_service import FundingReportService
 from funding_terminal.services.hedge_sizing_service import (
     HedgeSizingComputation,
     HedgeSizingService,
@@ -63,6 +66,7 @@ from funding_terminal.services.hedge_sizing_service import (
 from funding_terminal.services.market_service import (
     MarketDataService,
     MarketWorkflowService,
+    OrderBookService,
     RouteMarketService,
 )
 from funding_terminal.services.settings_service import format_decimal
@@ -94,6 +98,7 @@ class _RouteContext:
     route: StrategyRoute
     candidate: FundingCandidate
     venue: FundingCandidateVenueEvaluation
+    funding: FundingTableRow | None = None
 
 
 class OpportunityRankingService:
@@ -113,6 +118,7 @@ class OpportunityRankingService:
         funding_statistics: FundingStatisticsRepository,
         funding_sync: FundingSyncRepository,
         opportunities: OpportunityRepository,
+        db: Database | None = None,
     ) -> None:
         self._settings = settings
         self._registry = registry
@@ -127,12 +133,23 @@ class OpportunityRankingService:
         self._funding_statistics = funding_statistics
         self._funding_sync = funding_sync
         self._opportunities = opportunities
+        self._db = db
 
     async def refresh(
         self,
         *,
         candidate_limit: int | None = None,
         holding_days: Decimal | None = None,
+    ) -> OpportunityRefreshResult:
+        if self._db is not None:
+            async with self._db.job_lock("ranking"):
+                return await self._refresh(
+                    candidate_limit=candidate_limit, holding_days=holding_days
+                )
+        return await self._refresh(candidate_limit=candidate_limit, holding_days=holding_days)
+
+    async def _refresh(
+        self, *, candidate_limit: int | None, holding_days: Decimal | None,
     ) -> OpportunityRefreshResult:
         selected_limit = candidate_limit or self._settings.opportunity_input_candidates_limit
         selected_holding_days = holding_days or self._settings.opportunity_holding_days
@@ -148,11 +165,16 @@ class OpportunityRankingService:
         routes_considered = 0
         routes_prefiltered = 0
         routes_analyzed = 0
+        attempted_route_ids: list[int] = []
         try:
+            revision = await self._opportunities.configuration_revision()
             candidates = await self._load_candidates(selected_limit)
             candidates_scanned = len(candidates)
             contexts = await self._route_contexts(candidates)
             routes_considered = len(contexts)
+            attempted_route_ids = [context.route.id for context in contexts
+                                   if context.route.id is not None]
+            await self._opportunities.mark_attempts(attempted_route_ids)
             prefiltered, unavailable = await self._prefilter(contexts)
             routes_prefiltered = len(unavailable)
             exchanges = _route_exchanges(prefiltered)
@@ -185,10 +207,17 @@ class OpportunityRankingService:
                 orderbook_requests_binance=analyzed_volume.orderbook_requests_binance,
                 orderbook_requests_bybit=analyzed_volume.orderbook_requests_bybit,
             )
-            results = tuple(sorted((*unavailable, *analyzed), key=_result_sort_key))
+            if await self._opportunities.configuration_revision() != revision:
+                raise FundingTerminalError("Financial settings changed during refresh; retry.")
+            results = tuple(
+                replace(item, configuration_revision=revision, holding_days=selected_holding_days,
+                        is_current=True)
+                for item in sorted((*unavailable, *analyzed), key=_result_sort_key)
+            )
             await self._opportunities.upsert_results(results)
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
+            await self._opportunities.mark_attempts(attempted_route_ids, error=str(exc))
         duration = Decimal(str(perf_counter() - started))
         positive_statuses = (
             OpportunityStatus.STRONG,
@@ -283,9 +312,24 @@ class OpportunityRankingService:
         )
         instrument_rows = await self._instruments.get_by_ids(instrument_ids)
         instruments = {item.id: item for item in instrument_rows if item.id is not None}
+        funding_rows = await FundingReportService(
+            self._settings_repo, self._funding_statistics, self._funding_sync
+        ).table_rows(window_days=14, sort="base_asset", direction="asc", limit=10000)
+        funding_by_id = {row.futures_instrument_id: row for row in funding_rows}
         ready: list[_RouteContext] = []
         unavailable: list[RouteOpportunityResult] = []
         for context in contexts:
+            context = replace(
+                context, funding=funding_by_id.get(context.route.futures_instrument_id)
+            )
+            stats = context.funding.statistics_14d if context.funding else None
+            if stats is None or funding_statistics_quality(stats) in {
+                DataQuality.STALE, DataQuality.INSUFFICIENT
+            }:
+                unavailable.append(
+                    _unavailable_result(context, OpportunityReasonCode.DATA_UNAVAILABLE)
+                )
+                continue
             reason = _prefilter_reason(context, schedules, allocations, instruments)
             if reason is None:
                 ready.append(context)
@@ -321,12 +365,15 @@ class OpportunityRankingService:
     ) -> tuple[tuple[RouteOpportunityResult, ...], tuple[str, ...], OpportunityApiVolume]:
         semaphore = asyncio.Semaphore(self._settings.opportunity_max_concurrency)
         trading_settings = await self._settings_repo.get()
+        books = OrderBookService(self._registry, self._routes,
+                                stale_seconds=self._settings.market_data_stale_seconds)
         tasks = [
             self._analyze_one(
                 context,
                 holding_days=holding_days,
                 execution_mode=trading_settings.default_execution_mode,
                 semaphore=semaphore,
+                books=books,
             )
             for context in contexts
         ]
@@ -338,13 +385,12 @@ class OpportunityRankingService:
         for context, output in zip(contexts, outputs, strict=True):
             if isinstance(output, RouteOpportunityResult):
                 results.append(output)
-                for exchange in (context.route.spot_exchange, context.route.futures_exchange):
-                    if exchange == Exchange.BINANCE:
-                        binance_requests += 1
-                    elif exchange == Exchange.BYBIT:
-                        bybit_requests += 1
             else:
                 errors.append(output)
+                if context.route.id is not None:
+                    await self._opportunities.mark_attempts((context.route.id,), error=output)
+        binance_requests = books.request_counts.get(Exchange.BINANCE, 0)
+        bybit_requests = books.request_counts.get(Exchange.BYBIT, 0)
         return (
             tuple(results),
             tuple(errors),
@@ -361,6 +407,7 @@ class OpportunityRankingService:
         holding_days: Decimal,
         execution_mode: ExecutionMode,
         semaphore: asyncio.Semaphore,
+        books: OrderBookService,
     ) -> RouteOpportunityResult | str:
         async with semaphore:
             try:
@@ -375,6 +422,7 @@ class OpportunityRankingService:
                     self._capital_allocations,
                     self._fee_schedules,
                     self._settings,
+                    order_books=books,
                 ).size_route(
                     context.route.id or 0,
                     spot_budget=allocation.spot_capital_usdt,
@@ -398,11 +446,12 @@ class OpportunityRankingService:
                     funding_scenario=FundingScenario.BASE,
                     basis_scenario=BasisScenario.UNCHANGED,
                     execution_mode=execution_mode,
+                    funding_row=context.funding,
                 )
                 selected = economics.economics.selected
                 if selected.status == EconomicsStatus.UNAVAILABLE:
                     return _economics_unavailable_result(context, sizing)
-                return _available_result(context, sizing, selected, self._settings)
+                return _available_result(context, sizing, selected, self._settings, holding_days)
             except FundingTerminalError as exc:
                 return f"route {context.route.id}: {exc}"
             except Exception as exc:  # noqa: BLE001
@@ -454,6 +503,7 @@ def _available_result(
     sizing: HedgeSizingComputation,
     selected: ScenarioEconomicsResult,
     settings: Settings,
+    holding_days: Decimal,
 ) -> RouteOpportunityResult:
     result = sizing.result
     analysis = sizing.analysis
@@ -467,6 +517,7 @@ def _available_result(
         break_even_days=selected.break_even_days,
         net_result=selected.net_result,
         settings=settings,
+        holding_days=holding_days,
     )
     return RouteOpportunityResult(
         route_id=context.route.id or 0,
@@ -511,6 +562,7 @@ def _score(
     break_even_days: Decimal | None,
     net_result: Decimal,
     settings: Settings,
+    holding_days: Decimal | None = None,
 ) -> tuple[
     Decimal,
     OpportunityScoreComponents,
@@ -520,7 +572,9 @@ def _score(
     net_component = _component(net_return or ZERO, settings.opportunity_net_return_score_cap)
     if break_even_days is None or break_even_days > settings.opportunity_max_break_even_days:
         net_component *= Decimal("0.50")
-    elif break_even_days > settings.opportunity_holding_days:
+    elif break_even_days > (
+        holding_days if holding_days is not None else settings.opportunity_holding_days
+    ):
         net_component *= Decimal("0.80")
     funding_component = _clamp(funding_score)
     basis = abs(executable_basis or ZERO)

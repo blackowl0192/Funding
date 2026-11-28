@@ -109,6 +109,19 @@ def test_slippage_lowers_score_without_changing_net_input() -> None:
     assert high_slippage_score < clean_score
 
 
+def test_score_uses_requested_holding_period_not_default_seven_days() -> None:
+    arguments = {
+        "net_return": Decimal("0.01"), "funding_score": Decimal("80"),
+        "executable_basis": Decimal("0"), "spot_slippage": Decimal("0"),
+        "futures_slippage": Decimal("0"), "hedge_mismatch": Decimal("0"),
+        "break_even_days": Decimal("5"), "net_result": Decimal("20"),
+        "settings": Settings(database_url=""),
+    }
+    short_score, *_ = _score(**arguments, holding_days=Decimal("3"))
+    long_score, *_ = _score(**arguments, holding_days=Decimal("14"))
+    assert short_score < long_score
+
+
 def test_critical_sizing_status_maps_to_unavailable_opportunity() -> None:
     result = _sizing_unavailable_result(
         _context(),

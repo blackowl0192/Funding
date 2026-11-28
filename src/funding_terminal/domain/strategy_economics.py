@@ -91,6 +91,8 @@ def calculate_strategy_economics(
     unavailable_reasons: list[str] = []
     if economics_input.funding_data_quality == DataQuality.INSUFFICIENT:
         unavailable_reasons.append("Insufficient funding history.")
+    if economics_input.funding_data_quality == DataQuality.STALE:
+        unavailable_reasons.append("Funding data is stale.")
     if economics_input.unavailable_reason:
         unavailable_reasons.append(economics_input.unavailable_reason)
     for reason in unavailable_reasons:

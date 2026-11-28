@@ -363,7 +363,7 @@ def _stats(rate: Decimal) -> FundingStatistics:
         calculated_at=datetime.now(UTC),
         event_count=42,
         first_event_at=None,
-        last_event_at=None,
+        last_event_at=datetime.now(UTC),
         mean_rate=rate,
         median_rate=rate,
         min_rate=rate,

@@ -9,6 +9,61 @@ history, current/last funding state, 7/14/30 day analytics, stability scoring, a
 planning estimates. Stage 2.5 adds Binance/Bybit normalized instruments, route generation, and
 per-exchange funding sync foundation. TIGER is tracked as the execution broker identity only.
 
+The current code also includes executable order-book analysis, hedge sizing, scenario economics,
+funding settlement observations, candidate discovery and route opportunity ranking (Stage 5.2).
+The canonical Windows working copy is `D:\FUNDING\app`; do not run the older Desktop copy
+against its database. Financial settings are saved atomically and versioned. Cached opportunities
+from older settings or failed attempts are diagnostic only, not current opportunities.
+
+## Current Operations
+
+Completed work and current limitations: [project status](Status_Stage/PROJECT_WORK_STATUS_2026-11-28.txt).
+Development stopped after reliability plan item 6; subsequent stages require a separate task.
+
+Use Python 3.14 and PostgreSQL. `constraints-windows-py314.txt` records the tested Windows
+environment (runtime and development packages); it is not a hash-verified lock file.
+Install with `pip install -e ".[dev]" -c constraints-windows-py314.txt` on a new environment.
+No order submission or private API credentials are implemented. Balances and final Tiger fees
+are entered manually in `/settings`; do not remove fee review flags without verifying actual fees.
+
+Before migration, run `python scripts/verify_database_backup.py`. It exports a consistent
+snapshot, restores into a newly named `funding_terminal_verify_*` database, compares public table
+counts and migration versions, and writes a JSON report beside the backup in `exports/backups`.
+It never restores over the source database. Retained verification databases consume disk space.
+
+Apply new migrations with `python -m funding_terminal migrate`; startup rejects incompatible
+schemas. Existing migrations 001-010 must not be edited. Then use:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/runtime_manager.py start
+.\.venv\Scripts\python.exe scripts/runtime_manager.py status
+.\.venv\Scripts\python.exe -m funding_terminal collector-status
+.\.venv\Scripts\python.exe scripts/runtime_manager.py stop
+```
+
+`start` runs Web and collector as separate hidden Windows processes; `stop` stops both.
+`start-collector` / `stop-collector` manage only the worker. Direct foreground worker:
+`python -m funding_terminal collector` (`--once` runs one due-job cycle, not a dry run).
+Collector jobs persist checkpoints, errors and next-run times in `collector_jobs`:
+observer every 60s, metadata every 6h, history/backfill batches of 10 every 30s,
+saved-data candidate evaluation every 5m and top-30-asset ranking every 2m.
+Full 30-day backfill is a separate rolling scan, repeated 24h after cycle completion.
+Interrupted work is idempotent; promised observations missed while offline remain MISSED.
+Public API reservations/cooldowns are shared by Web/CLI/collector through PostgreSQL.
+Other applications sharing the same external IP are outside this request budget.
+
+`/live` is local process identity and never queries exchanges or the database.
+`/ready` reports database/worker/job/input state without external API calls (503 when degraded,
+including unresolved job errors). Invalid Bid/Ask packets quarantine only the affected quote;
+last valid prices remain in storage but are excluded from analysis until a valid packet arrives.
+`/health` remains an explicit external dependency probe. Worker logs: `logs/funding_collector.log`;
+Web logs: `logs/funding_terminal.log`. A current cache entry is still an estimate, not a reserved
+order or guaranteed funding payment. Manual execution requires rechecking both venues.
+
+PostgreSQL integration tests run only with `FUNDING_TEST_DATABASE_URL` pointing to a
+`funding_terminal_verify_*` database; each test rolls back. Normal tests use fixtures/mocks.
+No Windows login task is installed automatically; runtime must be started explicitly.
+
 ## Windows Setup
 
 Run these commands in PowerShell from the project root.
@@ -17,7 +72,7 @@ Run these commands in PowerShell from the project root.
 python -m venv .venv
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+pip install -e ".[dev]" -c constraints-windows-py314.txt
 ```
 
 Create a local PostgreSQL database:

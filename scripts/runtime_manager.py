@@ -18,6 +18,9 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "Funding Terminal"
 PID_FILE = PROJECT_ROOT / "runtime" / "funding_terminal.pid"
+COLLECTOR_PID_FILE = PROJECT_ROOT / "runtime" / "funding_collector.pid"
+COLLECTOR_STOP_FILE = PROJECT_ROOT / "runtime" / "collector.stop"
+COLLECTOR_LOG = PROJECT_ROOT / "logs" / "funding_collector.log"
 APP_LOG = PROJECT_ROOT / "logs" / "funding_terminal.log"
 MANAGER_LOG = PROJECT_ROOT / "logs" / "runtime_manager.log"
 PYTHON_EXE = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
@@ -46,7 +49,7 @@ class AppConfig:
 
     @property
     def health_url(self) -> str:
-        return f"{self.url}/health"
+        return f"{self.url}/live"
 
     @property
     def socket_host(self) -> str:
@@ -74,7 +77,10 @@ class HealthResult:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Funding Terminal runtime manager")
-    parser.add_argument("command", choices=["start", "stop", "restart", "status", "open-browser"])
+    parser.add_argument("command", choices=[
+        "start", "stop", "restart", "status", "open-browser",
+        "start-collector", "stop-collector", "collector-status",
+    ])
     parser.add_argument("--open-browser", action="store_true")
     args = parser.parse_args(argv)
 
@@ -82,6 +88,13 @@ def main(argv: list[str] | None = None) -> int:
     write_manager_log(f"command={args.command}")
 
     try:
+        if args.command == "start-collector":
+            return start_collector()
+        if args.command == "stop-collector":
+            return stop_collector()
+        if args.command == "collector-status":
+            print_cli_output(run_cli(["collector-status"]))
+            return 0
         if args.command == "start":
             return start(open_browser=args.open_browser)
         if args.command == "stop":
@@ -111,20 +124,22 @@ def start(*, open_browser: bool = False) -> int:
         print(f"URL: {config.url}")
         if open_browser:
             open_url(config.url)
-        return 0 if health.ok else 1
+        return start_collector() if health.ok else 1
 
     remove_stale_pid_if_needed()
     health = check_health(config)
     if health.ok:
         port_pid = find_pid_by_port(config.port)
-        if port_pid is not None and pid_belongs_to_app(port_pid):
-            write_pid_file(port_pid, config)
+        if port_pid is None or not pid_belongs_to_app(port_pid):
+            print("HTTP identity could not be matched to an owned server PID. Start aborted.")
+            return 1
+        write_pid_file(port_pid, config)
         print("Funding Terminal is already running, but PID file is missing.")
         print(f"PID: {port_pid or 'unknown'}")
         print(f"URL: {config.url}")
         if open_browser:
             open_url(config.url)
-        return 0
+        return start_collector()
 
     if is_port_open(config.socket_host, config.port):
         print(f"Port {config.port} is already in use.")
@@ -149,7 +164,7 @@ def start(*, open_browser: bool = False) -> int:
         print(f"URL: {config.url}")
         if open_browser:
             open_url(config.url)
-        return 0
+        return start_collector()
 
     print("Startup failed.")
     if not process_is_running(process.pid):
@@ -162,6 +177,8 @@ def start(*, open_browser: bool = False) -> int:
 
 
 def stop() -> int:
+    if stop_collector() != 0:
+        return 1
     config = load_app_config()
     pid = read_pid_file()
     if pid is None:
@@ -234,14 +251,13 @@ def status() -> int:
 
     health = check_health(config)
     process_state = "RUNNING" if pid is not None and process_is_running(pid) else "STOPPED"
-    if process_state == "STOPPED" and health.ok:
-        process_state = "RUNNING"
 
     print("Funding Terminal")
     print(f"Process: {process_state}")
     print(f"PID: {pid if pid is not None else '-'}")
     print(f"HTTP: {'OK' if health.ok else 'ERROR'}")
     print(f"URL: {config.url}")
+    print_cli_output(run_cli(["collector-status"]))
 
     app_status = run_cli(["status"])
     dependency_lines = extract_dependency_lines(app_status.stdout + app_status.stderr)
@@ -273,7 +289,7 @@ def ensure_start_requirements() -> None:
     if not ENV_FILE.exists():
         raise RuntimeError(".env file not found. Run scripts\\setup_local.ps1 first.")
     env = load_env()
-    database_url = env.get("DATABASE_URL", "")
+    database_url = os.environ.get("DATABASE_URL", env.get("DATABASE_URL", ""))
     if not database_url:
         raise RuntimeError("DATABASE_URL is missing in .env.")
     if "CHANGE_ME" in database_url:
@@ -295,8 +311,8 @@ def load_env() -> dict[str, str]:
 
 def load_app_config() -> AppConfig:
     env = load_env()
-    host = env.get("APP_HOST", DEFAULT_HOST) or DEFAULT_HOST
-    raw_port = env.get("APP_PORT", str(DEFAULT_PORT))
+    host = os.environ.get("APP_HOST", env.get("APP_HOST", DEFAULT_HOST)) or DEFAULT_HOST
+    raw_port = os.environ.get("APP_PORT", env.get("APP_PORT", str(DEFAULT_PORT)))
     try:
         port = int(raw_port)
     except ValueError:
@@ -309,6 +325,8 @@ def windows_creation_flags() -> int:
 
 
 def build_popen_kwargs(log_file) -> dict[str, Any]:  # noqa: ANN001
+    env = os.environ.copy()
+    env.update(PYTHONUTF8="1", PYTHONUNBUFFERED="1")
     return {
         "cwd": PROJECT_ROOT,
         "stdin": subprocess.DEVNULL,
@@ -316,7 +334,7 @@ def build_popen_kwargs(log_file) -> dict[str, Any]:  # noqa: ANN001
         "stderr": subprocess.STDOUT,
         "creationflags": windows_creation_flags(),
         "close_fds": True,
-        "env": os.environ.copy(),
+        "env": env,
     }
 
 
@@ -326,6 +344,64 @@ def launch_server() -> subprocess.Popen[bytes]:
             launch_command(),
             **build_popen_kwargs(log_file),
         )
+
+
+def collector_pid_is_owned(pid: int) -> bool:
+    info = get_process_info(pid)
+    if not info.exists or info.executable_path is None:
+        return False
+    if info.executable_path.resolve() not in {PYTHON_EXE.resolve(), BASE_PYTHON_EXE.resolve()}:
+        return False
+    command = process_command_line(pid).lower().replace("/", "\\")
+    return (str(PYTHON_EXE).lower().replace("/", "\\") in command
+            and "-m funding_terminal collector" in " ".join(command.split()))
+
+
+def start_collector() -> int:
+    ensure_start_requirements()
+    pid = read_pid_file(COLLECTOR_PID_FILE)
+    if pid is not None and collector_pid_is_owned(pid):
+        print(f"Collector already running. PID: {pid}")
+        return 0
+    delete_pid_file(COLLECTOR_PID_FILE)
+    COLLECTOR_STOP_FILE.unlink(missing_ok=True)
+    with COLLECTOR_LOG.open("ab") as log_file:
+        process = subprocess.Popen(
+            [str(PYTHON_EXE), "-m", "funding_terminal", "collector"],
+            **build_popen_kwargs(log_file),
+        )
+    time.sleep(2)
+    if process.poll() is not None or not collector_pid_is_owned(process.pid):
+        print("Collector startup failed; inspect logs/funding_collector.log.")
+        print_log_tail(COLLECTOR_LOG, line_count=20)
+        return 1
+    payload = {"pid": process.pid, "cwd": str(PROJECT_ROOT),
+               "command": f"{PYTHON_EXE} -m funding_terminal collector",
+               "started_at": datetime.now(UTC).isoformat()}
+    COLLECTOR_PID_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(f"Collector started. PID: {process.pid}")
+    return 0
+
+
+def stop_collector() -> int:
+    pid = read_pid_file(COLLECTOR_PID_FILE)
+    if pid is None:
+        return 0
+    if not collector_pid_is_owned(pid):
+        delete_pid_file(COLLECTOR_PID_FILE)
+        print("Stale collector PID file removed; unrelated processes left untouched.")
+        return 0
+    COLLECTOR_STOP_FILE.touch()
+    if not wait_until_stopped(pid, STOP_TIMEOUT_SECONDS):
+        if collector_pid_is_owned(pid):
+            terminate_process_tree(pid)
+        else:
+            print("Collector ownership changed; stop aborted.")
+            return 1
+    delete_pid_file(COLLECTOR_PID_FILE)
+    COLLECTOR_STOP_FILE.unlink(missing_ok=True)
+    print("Collector stopped.")
+    return 0
 
 
 def process_command_line(pid: int) -> str:
@@ -600,7 +676,7 @@ def pid_belongs_to_app(pid: int) -> bool:
     if executable not in allowed_paths:
         return False
     command_line = process_command_line(pid)
-    if command_line and not command_line_belongs_to_app(command_line):
+    if not command_line or not command_line_belongs_to_app(command_line):
         return False
     config = load_app_config()
     return find_pid_by_port(config.port) == pid and check_health(config).ok
@@ -636,8 +712,14 @@ def check_health(config: AppConfig, timeout: float = 5.0) -> HealthResult:
             body = response.read().decode("utf-8")
             payload = json.loads(body)
             if response.status == 200 and isinstance(payload, dict):
+                identity_ok = (
+                    payload.get("application") == "funding-arbitrage-terminal"
+                    and Path(str(payload.get("project_root", ""))).resolve()
+                    == PROJECT_ROOT.resolve()
+                    and payload.get("status") == "ok"
+                )
                 return HealthResult(
-                    ok=True,
+                    ok=identity_ok,
                     status=str(payload.get("status", "ok")),
                     payload=payload,
                 )
