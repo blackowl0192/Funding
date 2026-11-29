@@ -20,12 +20,12 @@
           {% else %}
             <th>Лучшая биржа фьючерсов</th>
             <th>Текущий фандинг</th>
-            <th>Средний 14д</th>
-            <th>Медиана 14д</th>
+            <th title="Ставка за одну выплату">Средний 14д</th>
+            <th title="Ставка за одну выплату">Медиана 14д</th>
             <th>Положительных выплат</th>
             <th>Стабильность</th>
             <th title="Оценка устойчивости положительного фандинга по истории.">Надёжность</th>
-            <th title="Рейтинг качества истории фандинга. Это не оценка прибыльности сделки.">Оценка фандинга</th>
+            <th title="Сила funding приведена к ставке за сутки; это не оценка прибыли сделки.">Оценка фандинга</th>
             <th>Доступных маршрутов</th>
             <th>Готовых маршрутов</th>
             <th>Статус</th>
@@ -53,17 +53,17 @@
                 {% endif %}
               </td>
               <td class="mono {% if candidate.current_funding_rate and candidate.current_funding_rate > 0 %}positive{% elif candidate.current_funding_rate and candidate.current_funding_rate < 0 %}negative{% endif %}">
-                {{ candidate.current_funding_rate|rate }}
+                {{ candidate.current_funding_rate|rate if candidate.is_current else "-" }}
               </td>
               <td class="mono">{{ candidate.mean_funding_rate|rate }}</td>
               <td class="mono">{{ candidate.median_funding_rate|rate }}</td>
               <td class="mono">{{ candidate.positive_ratio|ratio }}</td>
               <td class="mono">{{ candidate.stability_score|score if candidate.stability_score is not none else "-" }}</td>
               <td>{{ candidate.reliability|status_ru }}</td>
-              <td class="mono"><strong>{{ candidate.funding_score|score }}</strong></td>
+              <td class="mono"><strong>{{ candidate.funding_score|score if candidate.is_current else "-" }}</strong></td>
               <td class="mono">{{ candidate.available_routes_count }}</td>
               <td class="mono">{{ candidate.analysis_ready_routes_count }}</td>
-              <td>{{ candidate.status|status_ru }}</td>
+              <td title="{{ candidate.rejection_reason|status_ru if candidate.rejection_reason else '' }}">{{ candidate.status|status_ru }}</td>
               <td class="small-value">{{ candidate.evaluated_at|utc }}</td>
               <td>
                 <a class="button secondary" href="/funding/{{ candidate.base_asset }}{% if candidate.best_futures_exchange %}?exchange={{ candidate.best_futures_exchange.value }}{% endif %}">Фандинг</a>

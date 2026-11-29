@@ -31,6 +31,7 @@ def test_project_migrations_include_capital_and_fee_model() -> None:
         12,
         13,
         14,
+        15,
     ]
     assert migrations[1].name == "002_capital_and_fee_model.sql"
     assert migrations[2].name == "003_funding_analytics.sql"
@@ -41,6 +42,7 @@ def test_project_migrations_include_capital_and_fee_model() -> None:
     assert migrations[7].name == "008_funding_candidates.sql"
     assert migrations[8].name == "009_exchange_fee_capital_simplification.sql"
     assert migrations[9].name == "010_route_opportunities.sql"
+    assert migrations[14].name == "015_funding_score_freshness.sql"
 
 
 def test_capital_fee_migration_is_idempotent_sql() -> None:

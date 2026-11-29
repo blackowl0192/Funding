@@ -53,7 +53,7 @@ class FakeDb:
                 "last_observation": datetime.now(UTC),
                 "next_due_settlement": None,
             }
-        if "FROM trading_settings" in query:
+        if "FROM trading_settings" in query and "FROM effective_candidates" not in query:
             return {
                 "total_capital": Decimal("4000"),
                 "spot_budget": Decimal("2000"),
@@ -537,7 +537,8 @@ class FakeDb:
         return []
 
     def _filtered_candidate_rows(self, args: tuple[object, ...]) -> list[dict[str, object]]:
-        rows = self._candidate_rows()
+        rows = [{**row, "score_version": 2, "inputs_current": True}
+                for row in self._candidate_rows()]
         status_filter = next((arg for arg in args if isinstance(arg, list)), None)
         if status_filter:
             rows = [row for row in rows if row["status"] in status_filter]

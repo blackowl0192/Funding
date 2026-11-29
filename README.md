@@ -18,7 +18,8 @@ from older settings or failed attempts are diagnostic only, not current opportun
 ## Current Operations
 
 Completed work and current limitations: [project status](Status_Stage/PROJECT_WORK_STATUS_2026-11-28.txt).
-Development stopped after reliability plan item 6; subsequent stages require a separate task.
+Reliability plan items 0-6 are complete. User-authorized item 7 adds comparable daily funding
+strength and strict input freshness; see [financial ranking](Status_Stage/FINANCIAL_RANKING_REPORT_2026-11-29.txt).
 
 Use Python 3.14 and PostgreSQL. `constraints-windows-py314.txt` records the tested Windows
 environment (runtime and development packages); it is not a hash-verified lock file.
@@ -32,7 +33,8 @@ counts and migration versions, and writes a JSON report beside the backup in `ex
 It never restores over the source database. Retained verification databases consume disk space.
 
 Apply new migrations with `python -m funding_terminal migrate`; startup rejects incompatible
-schemas. Existing migrations 001-010 must not be edited. Then use:
+schemas. Existing applied migrations must not be edited. Migration 015 adds scoring versions and
+marks old opportunity caches obsolete without deleting their numerical results. Then use:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/runtime_manager.py start
@@ -63,6 +65,16 @@ order or guaranteed funding payment. Manual execution requires rechecking both v
 PostgreSQL integration tests run only with `FUNDING_TEST_DATABASE_URL` pointing to a
 `funding_terminal_verify_*` database; each test rolls back. Normal tests use fixtures/mocks.
 No Windows login task is installed automatically; runtime must be started explicitly.
+
+Funding strength uses the historical blended rate times estimated settlements/day, calibrated
+against 0.0009/day. Mean/median and negative-current policy thresholds remain per settlement.
+Current funding expires after `CURRENT_FUNDING_STALE_SECONDS` (default 180); history expires one
+observed interval plus 300 seconds after the latest event/calculation. Invalid schedules, future
+timestamps (more than 5 seconds), interval mismatches and legacy score versions are unavailable.
+The optional GOOD-only policy cannot bypass STALE/INSUFFICIENT protection. Candidate filters run
+before SQL pagination/TOP selection. Ranking reevaluates candidates from saved data first.
+Run `python -m funding_terminal refresh-candidates --saved-only` to do this without exchange calls
+or metadata discovery. All rates from public APIs remain unscaled source data, not promised profit.
 
 ## Windows Setup
 

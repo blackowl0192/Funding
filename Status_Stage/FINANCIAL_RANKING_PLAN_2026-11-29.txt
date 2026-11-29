@@ -1,0 +1,39 @@
+Funding Terminal: financial ranking correctness, step 7
+Baseline: 3022531. Canonical project: D:\FUNDING\app.
+User selected comparable funding intervals and data freshness.
+No automatic execution, balance/fee changes, commit or push in this step.
+
+[DONE] 7.0 Evidence and boundaries
+Prompt: Inspect only scoring, funding freshness, their consumers and tests.
+Confirm per-settlement API rate units from official exchange documentation.
+Do not reconstruct the exchanges' funding formula or rewrite realized events.
+
+[DONE] 7.1 Comparable score
+Prompt: Normalize historical strength to rate/day, with a 0.0009/day target
+equivalent to the existing 0.0003 per 8h calibration. Keep original API rates,
+per-event policy thresholds, fees, basis and Economics formulas unchanged.
+Test equal daily income at 1h/4h/8h, negative rates and unknown frequency.
+
+[DONE] 7.2 Fresh inputs and caches
+Prompt: Check current funding age/schedule and realized-history freshness.
+Block STALE/INSUFFICIENT regardless of the optional GOOD-only filter.
+Reject future timestamps, unknown intervals and outdated score versions.
+Filter before SQL LIMIT, preserve stored metadata, and invalidate old ranking.
+Reevaluate candidates from saved data without discovery before ranking.
+
+[DONE] 7.3 Verification and deployment
+Prompt: Add targeted pure/PostgreSQL tests, then final checks once.
+Verify additive migration on a separate DB before applying it to source.
+Use existing services for bounded smoke, no whole-universe discovery/history.
+Record formulas, measurements, limitations and any missing verification.
+
+Financial parameters remain unchanged: actual balances/final Tiger fees/leverage
+have been requested but not supplied. Windows startup remains manual.
+
+Outcome: migration 015 verified on a restored DB and applied to source without
+record loss or financial settings changes. Full pytest: 342 passed, two fixture/
+migration-expectation failures corrected and separately rechecked (2 passed).
+Ruff clean; mypy clean (66 sources). Bounded live smoke: four funding venues,
+four BTC routes; all routes safely UNAVAILABLE on excessive hedge mismatch.
+Web is running; collector intentionally stopped to avoid full discovery.
+Detailed evidence: FINANCIAL_RANKING_REPORT_2026-11-29.txt.

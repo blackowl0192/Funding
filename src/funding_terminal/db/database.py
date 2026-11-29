@@ -7,7 +7,7 @@ from typing import Any
 
 import asyncpg
 
-from funding_terminal.domain.errors import DatabaseUnavailableError, FundingTerminalError
+from funding_terminal.domain.errors import DatabaseUnavailableError, JobAlreadyRunningError
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ class Database:
                 "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", f"funding:{name}"
             )
             if not locked:
-                raise FundingTerminalError(f"Job already running: {name}")
+                raise JobAlreadyRunningError(f"Job already running: {name}")
             try:
                 yield connection
             finally:

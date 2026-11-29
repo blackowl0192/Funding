@@ -15,7 +15,7 @@ from funding_terminal.domain.enums import (
     MarketType,
 )
 from funding_terminal.domain.errors import FundingTerminalError
-from funding_terminal.domain.funding import DataQuality, FundingTableRow, funding_statistics_quality
+from funding_terminal.domain.funding import DataQuality, FundingTableRow, funding_inputs_quality
 from funding_terminal.domain.hedge_sizing import HedgeSizingResult
 from funding_terminal.domain.market import order_book_is_fresh
 from funding_terminal.domain.routes import FeeSchedule, StrategyRoute
@@ -230,7 +230,10 @@ class StrategyEconomicsService:
             median_rate = Decimal("0")
             events_per_day = Decimal("0")
         else:
-            data_quality = funding_statistics_quality(statistics)
+            data_quality = funding_inputs_quality(
+                statistics, funding.current if funding else None,
+                current_stale_seconds=self._settings.current_funding_stale_seconds,
+            )
             mean_rate = statistics.mean_rate
             median_rate = statistics.median_rate
             events_per_day = statistics.estimated_events_per_day

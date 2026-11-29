@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from time import perf_counter
@@ -17,12 +18,14 @@ from funding_terminal.domain.enums import (
     PlanningFeasibilityStatus,
 )
 from funding_terminal.domain.funding import (
+    DEFAULT_CURRENT_FUNDING_STALE_SECONDS,
     DataQuality,
     FundingStatistics,
     FundingTableRow,
     FundingTrend,
     format_rate_percent,
     format_ratio_percent,
+    funding_inputs_quality,
 )
 from funding_terminal.domain.funding_candidates import (
     CandidateRefreshResult,
@@ -61,7 +64,7 @@ logger = logging.getLogger(__name__)
 
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
-FUNDING_STRENGTH_TARGET = Decimal("0.0003")
+FUNDING_STRENGTH_TARGET_DAILY = Decimal("0.0009")
 
 
 class FundingCandidateDiscoveryService:
@@ -103,8 +106,10 @@ class FundingCandidateDiscoveryService:
         *,
         exchanges: Sequence[Exchange] | None = None,
     ) -> CandidateRefreshResult:
-        async with (optional_job_lock(self._db, "metadata"),
-                    optional_job_lock(self._db, "candidates")):
+        async with (
+            optional_job_lock(self._db, "metadata"),
+            optional_job_lock(self._db, "candidates"),
+        ):
             return await self._refresh(exchanges=exchanges)
 
     async def _refresh(self, *, exchanges: Sequence[Exchange] | None) -> CandidateRefreshResult:
@@ -125,9 +130,7 @@ class FundingCandidateDiscoveryService:
                 if item.error
             )
 
-            base_assets = await self._instruments.list_discovered_base_assets(
-                exchanges=exchanges
-            )
+            base_assets = await self._instruments.list_discovered_base_assets(exchanges=exchanges)
             await self._symbols.upsert_discovered_assets(base_assets)
 
             await RouteGenerationService(
@@ -138,8 +141,7 @@ class FundingCandidateDiscoveryService:
             routed_assets = tuple(sorted({route.base_asset for route in persisted_routes}))
             await self._symbols.update_route_eligibility(routed_assets)
             existing_assets = tuple(
-                base_asset
-                for _, base_asset in await self._symbols.list_canonical_assets()
+                base_asset for _, base_asset in await self._symbols.list_canonical_assets()
             )
             evaluation_assets = tuple(sorted({*base_assets, *existing_assets}))
 
@@ -158,8 +160,7 @@ class FundingCandidateDiscoveryService:
                 routes=persisted_routes,
                 evaluated_at=evaluated_at,
             )
-            await self._candidates.upsert_venue_evaluations(evaluations)
-            await self._candidates.upsert_candidates(candidates)
+            await self._publish(candidates, evaluations)
 
             eligible_assets = sum(
                 item.status
@@ -183,9 +184,7 @@ class FundingCandidateDiscoveryService:
                 venues_evaluated=len(evaluations),
                 eligible_assets=eligible_assets,
                 ready_for_analysis=ready_for_analysis,
-                rejected_assets=sum(
-                    item.status == CandidateStatus.REJECTED for item in candidates
-                ),
+                rejected_assets=sum(item.status == CandidateStatus.REJECTED for item in candidates),
                 errors=errors,
             )
             top_candidates = tuple(
@@ -207,9 +206,7 @@ class FundingCandidateDiscoveryService:
                 venues_evaluated=len(evaluations),
                 eligible_assets=eligible_assets,
                 ready_for_analysis=ready_for_analysis,
-                rejected_assets=sum(
-                    item.status == CandidateStatus.REJECTED for item in candidates
-                ),
+                rejected_assets=sum(item.status == CandidateStatus.REJECTED for item in candidates),
                 metadata_errors=tuple(metadata_errors),
                 funding_errors=tuple(funding_errors),
                 top_candidates=top_candidates,
@@ -229,6 +226,37 @@ class FundingCandidateDiscoveryService:
                 errors=(str(exc),),
             )
             raise RuntimeError(f"Candidate refresh failed: {exc}") from exc
+
+    async def refresh_saved(
+        self,
+    ) -> tuple[tuple[FundingCandidate, ...], tuple[FundingCandidateVenueEvaluation, ...]]:
+        async with optional_job_lock(self._db, "candidates"):
+            assets = tuple(asset for _, asset in await self._symbols.list_canonical_assets())
+            routes = await self._routes.list_routes(eligible_only=True)
+            candidates, evaluations = await self.evaluate_candidates(
+                await self._settings_repo.get(),
+                base_assets=assets,
+                routes=routes,
+                evaluated_at=datetime.now(UTC),
+            )
+            await self._publish(candidates, evaluations)
+            return candidates, evaluations
+
+    async def _publish(
+        self,
+        candidates: Sequence[FundingCandidate],
+        evaluations: Sequence[FundingCandidateVenueEvaluation],
+    ) -> None:
+        if self._db is None:
+            await self._candidates.upsert_venue_evaluations(evaluations)
+            await self._candidates.upsert_candidates(candidates)
+            return
+        async with self._db.transaction() as connection:
+            repo = FundingCandidateRepository(
+                connection, current_stale_seconds=self._settings.current_funding_stale_seconds
+            )
+            await repo.upsert_venue_evaluations(evaluations)
+            await repo.upsert_candidates(candidates)
 
     async def evaluate_candidates(
         self,
@@ -299,6 +327,7 @@ class FundingCandidateDiscoveryService:
                     row=funding_row,
                     settings=trading_settings,
                     evaluated_at=evaluated_at,
+                    current_stale_seconds=self._settings.current_funding_stale_seconds,
                 )
                 asset_evaluations.append(evaluation)
                 evaluations.append(evaluation)
@@ -367,6 +396,7 @@ def evaluate_futures_venue(
     row: FundingTableRow | None,
     settings: TradingSettings,
     evaluated_at: datetime,
+    current_stale_seconds: int = DEFAULT_CURRENT_FUNDING_STALE_SECONDS,
 ) -> FundingCandidateVenueEvaluation:
     if row is None:
         return _venue_unavailable(
@@ -389,6 +419,24 @@ def evaluate_futures_venue(
             futures_exchange=futures_exchange,
             evaluated_at=evaluated_at,
         )
+    quality = funding_inputs_quality(
+        stats, current, now=evaluated_at, current_stale_seconds=current_stale_seconds
+    )
+    if quality == DataQuality.INSUFFICIENT:
+        return replace(
+            _venue_unavailable(
+                symbol_id=symbol_id,
+                base_asset=base_asset,
+                futures_instrument_id=futures_instrument_id,
+                futures_symbol=futures_symbol,
+                futures_exchange=futures_exchange,
+                evaluated_at=evaluated_at,
+            ),
+            data_quality=quality.value,
+            rejection_reason=CandidateRejectionReason.POOR_DATA_QUALITY,
+            is_current=False,
+        )
+    stats = replace(stats, data_quality=quality)
     components = score_components(stats)
     reliability = reliability_for(stats, settings)
     reason = rejection_reason(stats, current_rate, settings)
@@ -416,6 +464,7 @@ def evaluate_futures_venue(
         funding_event_count=stats.event_count,
         rejection_reason=reason,
         evaluated_at=evaluated_at,
+        is_current=quality not in {DataQuality.STALE, DataQuality.INSUFFICIENT},
     )
 
 
@@ -424,6 +473,8 @@ def rejection_reason(
     current_rate: Decimal,
     settings: TradingSettings,
 ) -> CandidateRejectionReason | None:
+    if stats.data_quality in {DataQuality.STALE, DataQuality.INSUFFICIENT}:
+        return CandidateRejectionReason.POOR_DATA_QUALITY
     if stats.event_count < settings.candidate_min_funding_events:
         return CandidateRejectionReason.INSUFFICIENT_FUNDING_HISTORY
     if settings.candidate_require_good_data_quality and stats.data_quality != DataQuality.GOOD:
@@ -451,8 +502,10 @@ def score_components(stats: FundingStatistics) -> dict[str, Decimal]:
         ZERO,
         stats.mean_rate * Decimal("0.4") + stats.median_rate * Decimal("0.6"),
     )
+    frequency = stats.estimated_events_per_day
+    daily_rate = historical_rate * frequency if frequency.is_finite() and frequency > ZERO else ZERO
     funding_strength = _clamp(
-        historical_rate / FUNDING_STRENGTH_TARGET * HUNDRED,
+        daily_rate / FUNDING_STRENGTH_TARGET_DAILY * HUNDRED,
         ZERO,
         HUNDRED,
     )
@@ -559,6 +612,7 @@ def _venue_unavailable(
         funding_event_count=0,
         rejection_reason=CandidateRejectionReason.DATA_UNAVAILABLE,
         evaluated_at=evaluated_at,
+        is_current=False,
     )
 
 
@@ -621,6 +675,7 @@ def _rejected_candidate(
         analysis_ready_routes_count=0,
         rejection_reason=reason,
         evaluated_at=evaluated_at,
+        is_current=best.is_current,
     )
 
 
@@ -655,6 +710,7 @@ def _candidate_from_best(
         analysis_ready_routes_count=analysis_ready_routes_count,
         rejection_reason=None,
         evaluated_at=best.evaluated_at,
+        is_current=best.is_current,
     )
 
 

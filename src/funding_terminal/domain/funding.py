@@ -12,6 +12,8 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 HOURS_PER_DAY = Decimal("24")
 WINDOW_DAYS = (7, 14, 30)
+DEFAULT_CURRENT_FUNDING_STALE_SECONDS = 180
+FUNDING_CLOCK_TOLERANCE_SECONDS = 5
 
 
 class DataQuality(StrEnum):
@@ -123,30 +125,102 @@ class FundingStatistics:
     futures_instrument_id: int | None = None
 
 
+def current_funding_quality(
+    current: FundingCurrent | None,
+    *,
+    now: datetime | None = None,
+    stale_seconds: int = DEFAULT_CURRENT_FUNDING_STALE_SECONDS,
+) -> DataQuality:
+    if current is None or current.updated_at is None or current.next_funding_time is None:
+        return DataQuality.INSUFFICIENT
+    rate = current.last_funding_rate
+    interval = current.funding_interval_hours
+    if (
+        rate is None
+        or not rate.is_finite()
+        or interval is None
+        or not interval.is_finite()
+        or interval <= ZERO
+    ):
+        return DataQuality.INSUFFICIENT
+    evaluated = ensure_utc(now or datetime.now(UTC))
+    updated = ensure_utc(current.updated_at)
+    tolerance = timedelta(seconds=FUNDING_CLOCK_TOLERANCE_SECONDS)
+    if updated > evaluated + tolerance:
+        return DataQuality.INSUFFICIENT
+    next_at = ensure_utc(current.next_funding_time)
+    if evaluated - updated > timedelta(seconds=stale_seconds) or next_at < evaluated - tolerance:
+        return DataQuality.STALE
+    schedule_seconds = Decimal(str((next_at - updated).total_seconds()))
+    if schedule_seconds > interval * Decimal("3600") + Decimal(FUNDING_CLOCK_TOLERANCE_SECONDS):
+        return DataQuality.INSUFFICIENT
+    return DataQuality.GOOD
+
+
 def funding_statistics_quality(
     statistics: FundingStatistics,
     *,
     now: datetime | None = None,
     settlement_grace_seconds: int = 300,
 ) -> DataQuality:
-    if statistics.data_quality in {DataQuality.INSUFFICIENT, DataQuality.STALE}:
-        return statistics.data_quality
     if statistics.last_event_at is None or statistics.event_count < 2:
         return DataQuality.INSUFFICIENT
+    frequency = statistics.estimated_events_per_day
+    if (
+        not frequency.is_finite()
+        or frequency <= ZERO
+        or not statistics.mean_rate.is_finite()
+        or not statistics.median_rate.is_finite()
+    ):
+        return DataQuality.INSUFFICIENT
+    if statistics.data_quality in {DataQuality.INSUFFICIENT, DataQuality.STALE}:
+        return statistics.data_quality
     evaluated = ensure_utc(now or datetime.now(UTC))
     latest = ensure_utc(statistics.last_event_at)
     calculated = ensure_utc(statistics.calculated_at)
-    if latest > evaluated + timedelta(seconds=settlement_grace_seconds):
+    tolerance = timedelta(seconds=FUNDING_CLOCK_TOLERANCE_SECONDS)
+    if latest > evaluated + tolerance or calculated > evaluated + tolerance:
         return DataQuality.INSUFFICIENT
     interval = statistics.funding_interval_hours
+    if interval is not None and not interval.is_finite():
+        return DataQuality.INSUFFICIENT
     if interval is None or interval <= ZERO:
         if statistics.estimated_events_per_day <= ZERO:
             return DataQuality.INSUFFICIENT
         interval = HOURS_PER_DAY / statistics.estimated_events_per_day
-    deadline = timedelta(hours=float(interval), seconds=settlement_grace_seconds)
-    if evaluated - latest > deadline or evaluated - calculated > deadline:
+    deadline_seconds = interval * Decimal("3600") + Decimal(settlement_grace_seconds)
+    if any(
+        Decimal(str((evaluated - timestamp).total_seconds())) > deadline_seconds
+        for timestamp in (latest, calculated)
+    ):
         return DataQuality.STALE
     return statistics.data_quality
+
+
+def funding_inputs_quality(
+    statistics: FundingStatistics | None,
+    current: FundingCurrent | None,
+    *,
+    now: datetime | None = None,
+    current_stale_seconds: int = DEFAULT_CURRENT_FUNDING_STALE_SECONDS,
+) -> DataQuality:
+    if statistics is None:
+        return DataQuality.INSUFFICIENT
+    evaluated = ensure_utc(now or datetime.now(UTC))
+    history_quality = funding_statistics_quality(statistics, now=evaluated)
+    current_quality = current_funding_quality(
+        current, now=evaluated, stale_seconds=current_stale_seconds
+    )
+    if DataQuality.INSUFFICIENT in (history_quality, current_quality):
+        return DataQuality.INSUFFICIENT
+    if DataQuality.STALE in (history_quality, current_quality):
+        return DataQuality.STALE
+    interval = statistics.funding_interval_hours
+    if interval is None or interval <= ZERO:
+        interval = HOURS_PER_DAY / statistics.estimated_events_per_day
+    if current is None or current.funding_interval_hours != interval:
+        return DataQuality.INSUFFICIENT
+    return history_quality
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,7 +283,7 @@ def decimal_or_none(value: object) -> Decimal | None:
         return None
     try:
         decimal_value = Decimal(str(value))
-    except (InvalidOperation, ValueError):
+    except InvalidOperation, ValueError:
         return None
     if not decimal_value.is_finite():
         return None
@@ -271,9 +345,7 @@ def calculate_funding_statistics(
     calculated_at = ensure_utc(now or datetime.now(UTC))
     cutoff = calculated_at - timedelta(days=window_days)
     ordered = _dedupe_and_sort(
-        event
-        for event in events
-        if cutoff <= ensure_utc(event.funding_time) <= calculated_at
+        event for event in events if cutoff <= ensure_utc(event.funding_time) <= calculated_at
     )
     if not ordered:
         return _empty_statistics(
@@ -596,9 +668,7 @@ def _trend(events: Sequence[FundingEvent], now: datetime) -> FundingTrend:
     previous_start = now - timedelta(days=14)
     last_rates = [event.funding_rate for event in events if event.funding_time >= last_start]
     previous_rates = [
-        event.funding_rate
-        for event in events
-        if previous_start <= event.funding_time < last_start
+        event.funding_rate for event in events if previous_start <= event.funding_time < last_start
     ]
     if len(last_rates) < 2 or len(previous_rates) < 2:
         return FundingTrend.UNKNOWN
@@ -648,10 +718,9 @@ def _stability_score(
         ONE - _clamp_decimal(Decimal(longest_negative_streak) / negative_target, ZERO, ONE)
     ) * Decimal("5")
     streak_target = max(estimated_events_per_day * Decimal("3"), Decimal("3"))
-    streak_component = (
-        _clamp_decimal(Decimal(current_positive_streak) / streak_target, ZERO, ONE)
-        * Decimal("15")
-    )
+    streak_component = _clamp_decimal(
+        Decimal(current_positive_streak) / streak_target, ZERO, ONE
+    ) * Decimal("15")
     if median_rate > ZERO and mean_rate > ZERO:
         median_component = Decimal("10")
     elif median_rate > ZERO:

@@ -14,13 +14,15 @@ from funding_terminal.domain.enums import (
     CandidateStatus,
     Exchange,
 )
-from funding_terminal.domain.funding import FundingTrend
+from funding_terminal.domain.funding import DEFAULT_CURRENT_FUNDING_STALE_SECONDS, FundingTrend
 from funding_terminal.domain.funding_candidates import (
+    FUNDING_SCORE_VERSION,
     CandidateRefreshRun,
     CandidateStatusSummary,
     FundingCandidate,
     FundingCandidateVenueEvaluation,
 )
+from funding_terminal.repositories.funding_freshness import funding_inputs_current_sql
 
 CANDIDATE_SORT_COLUMNS = {
     "score": "funding_score",
@@ -33,8 +35,50 @@ CANDIDATE_SORT_COLUMNS = {
 
 
 class FundingCandidateRepository:
-    def __init__(self, db: Database | asyncpg.Connection) -> None:
+    def __init__(
+        self,
+        db: Database | asyncpg.Connection,
+        *,
+        current_stale_seconds: int = DEFAULT_CURRENT_FUNDING_STALE_SECONDS,
+    ) -> None:
         self._db = db
+        self._current_stale_seconds = current_stale_seconds
+
+    def _source(self) -> str:
+        current = funding_inputs_current_sql(
+            "funding_candidates.best_futures_instrument_id",
+            window_sql=(
+                "COALESCE((SELECT candidate_history_days FROM trading_settings WHERE id=1),14)"
+            ),
+            evaluated_sql="funding_candidates.evaluated_at",
+            rate_sql="funding_candidates.current_funding_rate",
+            current_stale_seconds=self._current_stale_seconds,
+        )
+        return f"""
+            WITH candidate_inputs AS (
+                SELECT funding_candidates.*,
+                    (score_version={FUNDING_SCORE_VERSION} AND {current}
+                     AND evaluated_at >= (SELECT updated_at FROM configuration_revision WHERE id=1)
+                     AND EXISTS (
+                         SELECT 1 FROM funding_candidate_venue_evaluations fve
+                         WHERE fve.symbol_id=funding_candidates.symbol_id
+                           AND fve.futures_instrument_id=
+                               funding_candidates.best_futures_instrument_id
+                           AND fve.score_version={FUNDING_SCORE_VERSION}
+                           AND fve.evaluated_at <= funding_candidates.evaluated_at
+                     ))
+                    AS inputs_current
+                FROM funding_candidates
+            ), effective_candidates AS (
+                SELECT candidate_inputs.*,
+                    CASE WHEN status IN ('FUNDING_ELIGIBLE','READY_FOR_ANALYSIS')
+                         AND NOT inputs_current THEN 'REJECTED' ELSE status END AS effective_status,
+                    CASE WHEN status IN ('FUNDING_ELIGIBLE','READY_FOR_ANALYSIS')
+                         AND NOT inputs_current THEN 'DATA_UNAVAILABLE'
+                         ELSE rejection_reason END AS effective_reason
+                FROM candidate_inputs
+            )
+        """
 
     async def start_run(self) -> CandidateRefreshRun:
         row = await self._db.fetchrow(
@@ -159,12 +203,13 @@ class FundingCandidateRepository:
                 data_quality,
                 funding_event_count,
                 evaluated_at,
+                score_version,
                 updated_at
             )
             VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                 $11, $12, $13, $14, $15, $16, $17, $18, $19,
-                $20, $21, NOW()
+                $20, $21, $22, NOW()
             )
             ON CONFLICT (symbol_id, futures_instrument_id)
             DO UPDATE SET
@@ -187,6 +232,7 @@ class FundingCandidateRepository:
                 data_quality = EXCLUDED.data_quality,
                 funding_event_count = EXCLUDED.funding_event_count,
                 evaluated_at = EXCLUDED.evaluated_at,
+                score_version = EXCLUDED.score_version,
                 updated_at = NOW()
             """,
             tuple(_venue_args(item) for item in evaluations),
@@ -222,12 +268,13 @@ class FundingCandidateRepository:
                 available_routes_count,
                 analysis_ready_routes_count,
                 evaluated_at,
+                score_version,
                 updated_at
             )
             VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                 $11, $12, $13, $14, $15, $16, $17, $18, $19,
-                $20, $21, $22, $23, NOW()
+                $20, $21, $22, $23, $24, NOW()
             )
             ON CONFLICT (symbol_id)
             DO UPDATE SET
@@ -253,6 +300,7 @@ class FundingCandidateRepository:
                 available_routes_count = EXCLUDED.available_routes_count,
                 analysis_ready_routes_count = EXCLUDED.analysis_ready_routes_count,
                 evaluated_at = EXCLUDED.evaluated_at,
+                score_version = EXCLUDED.score_version,
                 updated_at = NOW()
             """,
             tuple(_candidate_args(item) for item in candidates),
@@ -283,8 +331,9 @@ class FundingCandidateRepository:
         offset_param = len(params)
         rows = await self._db.fetch(
             f"""
+            {self._source()}
             SELECT *
-            FROM funding_candidates
+            FROM effective_candidates
             {where}
             ORDER BY {order_column} {order_direction} NULLS LAST, base_asset ASC
             LIMIT ${limit_param}
@@ -308,8 +357,9 @@ class FundingCandidateRepository:
         )
         value = await self._db.fetchval(
             f"""
+            {self._source()}
             SELECT COUNT(*)::int
-            FROM funding_candidates
+            FROM effective_candidates
             {where}
             """,
             *params,
@@ -324,9 +374,10 @@ class FundingCandidateRepository:
         if not normalized:
             return ()
         rows = await self._db.fetch(
-            """
+            f"""
+            {self._source()}
             SELECT *
-            FROM funding_candidates
+            FROM effective_candidates
             WHERE base_asset = ANY($1::text[])
             ORDER BY base_asset
             """,
@@ -341,14 +392,27 @@ class FundingCandidateRepository:
         normalized = sorted({int(item) for item in symbol_ids})
         if not normalized:
             return ()
+        current = funding_inputs_current_sql(
+            "fve.futures_instrument_id",
+            window_sql=(
+                "COALESCE((SELECT candidate_history_days FROM trading_settings WHERE id=1),14)"
+            ),
+            evaluated_sql="fve.evaluated_at",
+            rate_sql="fve.current_funding_rate",
+            current_stale_seconds=self._current_stale_seconds,
+        )
         rows = await self._db.fetch(
-            """
+            f"""
             SELECT fve.*,
-                   s.base_asset
+                   s.base_asset,
+                   TRUE AS inputs_current
             FROM funding_candidate_venue_evaluations fve
             JOIN symbols s ON s.id = fve.symbol_id
             WHERE fve.symbol_id = ANY($1::bigint[])
               AND fve.status IN ('FUNDING_ELIGIBLE', 'READY_FOR_ANALYSIS')
+              AND fve.score_version={FUNDING_SCORE_VERSION}
+              AND fve.evaluated_at >= (SELECT updated_at FROM configuration_revision WHERE id=1)
+              AND {current}
             ORDER BY fve.funding_score DESC NULLS LAST, s.base_asset ASC
             """,
             normalized,
@@ -357,26 +421,27 @@ class FundingCandidateRepository:
 
     async def status_summary(self) -> CandidateStatusSummary:
         row = await self._db.fetchrow(
-            """
+            f"""
+            {self._source()}
             SELECT COUNT(*)::int AS discovered_assets,
                    COUNT(*) FILTER (
                        WHERE available_routes_count > 0
                    )::int AS assets_with_routes,
                    COUNT(*) FILTER (
-                       WHERE status IN ('FUNDING_ELIGIBLE', 'READY_FOR_ANALYSIS')
+                       WHERE effective_status IN ('FUNDING_ELIGIBLE', 'READY_FOR_ANALYSIS')
                    )::int AS funding_eligible,
                    COUNT(*) FILTER (
-                       WHERE status = 'READY_FOR_ANALYSIS'
+                       WHERE effective_status = 'READY_FOR_ANALYSIS'
                    )::int AS ready_for_analysis,
                    COUNT(*) FILTER (
-                       WHERE status = 'REJECTED'
+                       WHERE effective_status = 'REJECTED'
                    )::int AS rejected,
                    MAX(evaluated_at) AS last_refresh,
                    (
                        SELECT MAX(last_success_at)
                        FROM funding_sync_state
                    ) AS last_successful_funding_sync
-            FROM funding_candidates
+            FROM effective_candidates
             """
         )
         if row is None:
@@ -388,9 +453,7 @@ class FundingCandidateRepository:
             ready_for_analysis=_int(row["ready_for_analysis"] or 0),
             rejected=_int(row["rejected"] or 0),
             last_refresh=_datetime_or_none(row["last_refresh"]),
-            last_successful_funding_sync=_datetime_or_none(
-                row["last_successful_funding_sync"]
-            ),
+            last_successful_funding_sync=_datetime_or_none(row["last_successful_funding_sync"]),
         )
 
 
@@ -417,6 +480,7 @@ def _venue_args(item: FundingCandidateVenueEvaluation) -> tuple[object, ...]:
         item.data_quality,
         item.funding_event_count,
         item.evaluated_at,
+        item.score_version,
     )
 
 
@@ -445,6 +509,7 @@ def _candidate_args(item: FundingCandidate) -> tuple[object, ...]:
         item.available_routes_count,
         item.analysis_ready_routes_count,
         item.evaluated_at,
+        item.score_version,
     )
 
 
@@ -458,9 +523,9 @@ def _candidate_where(
     params: list[object] = []
     if statuses is not None:
         params.append([status.value for status in statuses])
-        clauses.append(f"status = ANY(${len(params)}::text[])")
+        clauses.append(f"effective_status = ANY(${len(params)}::text[])")
     elif not show_rejected:
-        clauses.append("status IN ('FUNDING_ELIGIBLE', 'READY_FOR_ANALYSIS')")
+        clauses.append("effective_status IN ('FUNDING_ELIGIBLE', 'READY_FOR_ANALYSIS')")
     normalized_search = search.strip().upper()
     if normalized_search:
         params.append(f"%{normalized_search}%")
@@ -470,11 +535,23 @@ def _candidate_where(
 
 
 def _candidate_from_row(row: Mapping[str, object]) -> FundingCandidate:
+    current = bool(row.get("inputs_current", False))
+    status = CandidateStatus(str(row.get("effective_status", row["status"])))
+    reason = _reason_or_none(row.get("effective_reason", row["rejection_reason"]))
+    if not current and status in {
+        CandidateStatus.FUNDING_ELIGIBLE,
+        CandidateStatus.READY_FOR_ANALYSIS,
+    }:
+        status, reason = CandidateStatus.REJECTED, CandidateRejectionReason.DATA_UNAVAILABLE
     return FundingCandidate(
         symbol_id=_int(row["symbol_id"]),
         base_asset=str(row["base_asset"]),
-        status=CandidateStatus(str(row["status"])),
-        reliability=CandidateReliability(str(row["reliability"])),
+        status=status,
+        reliability=(
+            CandidateReliability(str(row["reliability"]))
+            if row.get("inputs_current", False)
+            else CandidateReliability.LOW
+        ),
         funding_score=_decimal(row["funding_score"]),
         stability_component=_decimal(row["stability_component"]),
         positive_ratio_component=_decimal(row["positive_ratio_component"]),
@@ -491,9 +568,13 @@ def _candidate_from_row(row: Mapping[str, object]) -> FundingCandidate:
         trend=_trend_or_none(row["trend"]),
         funding_event_count=_int(row["funding_event_count"] or 0),
         available_routes_count=_int(row["available_routes_count"] or 0),
-        analysis_ready_routes_count=_int(row["analysis_ready_routes_count"] or 0),
-        rejection_reason=_reason_or_none(row["rejection_reason"]),
+        analysis_ready_routes_count=(
+            _int(row["analysis_ready_routes_count"] or 0) if row.get("inputs_current", False) else 0
+        ),
+        rejection_reason=reason,
         evaluated_at=_datetime(row["evaluated_at"]),
+        score_version=_int(row.get("score_version", 1)),
+        is_current=bool(row.get("inputs_current", False)),
     )
 
 
@@ -521,6 +602,8 @@ def _venue_from_row(row: Mapping[str, object]) -> FundingCandidateVenueEvaluatio
         funding_event_count=_int(row["funding_event_count"] or 0),
         rejection_reason=_reason_or_none(row["rejection_reason"]),
         evaluated_at=_datetime(row["evaluated_at"]),
+        score_version=_int(row.get("score_version", 1)),
+        is_current=bool(row.get("inputs_current", False)),
     )
 
 

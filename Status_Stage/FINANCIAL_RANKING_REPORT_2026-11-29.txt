@@ -1,0 +1,196 @@
+FUNDING ARBITRAGE TERMINAL: РЕЗУЛЬТАТ ПУНКТА 7
+Дата: 29.11.2026. Основной проект: D:\FUNDING\app. Базовый commit: 3022531.
+Направление согласовано пользователем: интервалы funding и свежесть рейтинга.
+Рабочая модель: LONG Spot + SHORT USDT Perpetual, ручное исполнение через Tiger.
+Commit/push в этом пункте не выполнялись. Старый Desktop-проект не изменялся.
+
+1. ВЫПОЛНЕНО
+Funding strength теперь сравнивает суточные ставки, а не ставки за одну выплату.
+Единые проверки current/history используются кандидатами, Economics и ranking.
+SQL отбрасывает неактуальные кандидаты ДО LIMIT/OFFSET, включая TOP-30.
+Версия score=2 не позволяет использовать сохранённый рейтинг старой формулы.
+Перед ranking кандидаты пересчитываются по сохранённым данным, без discovery.
+Добавлена CLI-команда refresh-candidates --saved-only; collector использует тот
+же service. Публикация кандидатов и venue evaluations атомарна.
+В UI уточнены единицы ставок и смысл score; неактуальный current/score скрыт.
+
+2. ФОРМУЛА И ЧИСЛОВОЙ ПРИМЕР
+Все API-ставки хранятся как исходная десятичная доля за выплату, не проценты.
+H = max(0, 0.4 * mean_rate + 0.6 * median_rate) [доля/выплату].
+D = H * estimated_events_per_day [доля/день].
+Strength = clamp(D / 0.0009 * 100, 0, 100) [баллы].
+Score = 0.40 * Stability + 0.30 * PositiveRatioComponent
+      + 0.20 * Strength + 0.10 * TrendComponent [0..100].
+Другие компоненты/веса и округление до 0.01 балла сохранены.
+Target 0.0009/день = 0.09%/день, эквивалент прежнего 0.0003 за 8 часов.
+
+При одинаковых остальных компонентах:
+1h: mean=median=0.0000125; 24 выплат/день; D=0.0003000/день.
+4h: mean=median=0.0000500; 6 выплат/день; D=0.0003000/день.
+8h: mean=median=0.0001000; 3 выплаты/день; D=0.0003000/день.
+Во всех случаях Strength=33.33. Это подтверждено unit tests.
+Иллюстрация gross funding при постоянном notional 2000 USDT за 7 дней:
+2000 USDT * 0.0003/день * 7 дней = 4.20 USDT, ДО комиссий и basis PnL.
+Score не является net profit или обещанием будущей выплаты.
+
+Не менялись формулы Economics, used capital, fees, basis, slippage и break-even.
+Mean/median/current-negative thresholds по-прежнему ЗА ВЫПЛАТУ; значения
+пользовательских настроек не конвертировались и не менялись.
+
+3. ЗАЩИТА СВЕЖЕСТИ
+Current TTL: CURRENT_FUNDING_STALE_SECONDS=180 по умолчанию, настраиваемый.
+Обязательны конечная ставка, положительный конечный interval, updated_at и
+next_funding_time. Ноль и отрицательная ставка сами по себе допустимы.
+Будущие updated_at более чем на 5 секунд, истёкшее next_funding_time, либо
+next_funding_time дальше interval от updated_at блокируют актуальность.
+История: >=2 событий, конечные mean/median и положительная конечная частота.
+Latest realized event и calculated_at не должны быть в будущем более чем на
+5 секунд; каждый должен быть не старше interval + 300 секунд.
+Интервал current должен совпадать с интервалом истории; при несовпадении
+нужен пересчёт. Collector замечает смену интервала без ожидания старого графика.
+STALE/INSUFFICIENT нельзя разрешить выключением GOOD-only фильтра.
+PARTIAL по-прежнему подчиняется существующей пользовательской политике.
+Кэш также проверяет версию score, revision настроек, актуальность истории и
+совпадение текущей API-ставки с использованной при расчёте ставкой.
+
+4. ФАЙЛЫ
+Новые:
+migrations/015_funding_score_freshness.sql
+src/funding_terminal/repositories/funding_freshness.py
+tests/test_candidate_freshness_repository.py
+tests/test_funding_ranking_freshness.py
+Status_Stage/FINANCIAL_RANKING_PLAN_2026-11-29.txt
+Status_Stage/FINANCIAL_RANKING_REPORT_2026-11-29.txt
+
+Изменены (пути ниже относительно src/funding_terminal, если не указано иначе):
+__main__.py; config.py; db/database.py; domain/errors.py; domain/funding.py;
+domain/funding_candidates.py; repositories/candidate_repository.py;
+repositories/opportunity_repository.py; services/collector_service.py;
+services/funding_candidate_service.py; services/opportunity_service.py;
+services/strategy_economics_service.py; web/routes.py;
+web/templates/partials/settings_form.html; web/templates/partials/symbol_table.html.
+Также .env.example; README.md; tests/test_migrations.py;
+tests/test_strategy_economics_service.py; tests/test_web_routes.py.
+
+5. МИГРАЦИЯ И СОХРАННОСТЬ
+015 добавляет score_version INTEGER NOT NULL DEFAULT 1 в funding_candidates и
+funding_candidate_venue_evaluations; новые расчёты записывают 2.
+Старые route_opportunities помечаются OBSOLETE, их числа не удаляются.
+Индексы и applied migrations 001-014 не менялись.
+Перед применением создана и успешно восстановлена отдельная копия PostgreSQL:
+funding_terminal_verify_20261129_204226_b91530.
+Backup/report: exports/backups/funding_terminal_20261129_204226_b91530.*
+SHA256 backup: c3f65f214ea57ebc57bf146fdae9bca3724734925213d63b1f3517799aac4b20.
+После миграции counts всех девяти основных таблиц совпали; SHA256 содержимого
+trading_settings, exchange_fee_schedules, exchange_capital_allocations совпали.
+Все 179 прежних cache records сохранены. После этого smoke добавил 4 новых
+route records и 16 funding events. Записи не удалялись.
+
+6. ПРОВЕРКИ
+Адресный предварительный прогон: 62 passed, включая PostgreSQL на копии БД.
+Полный pytest: 342 passed, 2 failed из 344 за 6.48s.
+Оба сбоя были в тестовых ожиданиях: список миграций без 015 и TTL-фикстура с
+несогласованным next_funding_time. Исправлены только эти тесты; адресная
+перепроверка: 2 passed за 0.68s. Полный suite повторно не запускался.
+Из 344 тестов не осталось известных непроверенных исправленных failures.
+ruff check . --no-cache: All checks passed.
+mypy src: Success, no issues found in 66 source files.
+git diff --check: чисто.
+Существующее предупреждение: Starlette TestClient/httpx deprecation.
+SQL/Python parity проверена для TTL override, NaN, будущих timestamps,
+неизвестных/сменившихся интервалов, stale current/history и старой score version.
+Отдельно проверены filtering before LIMIT, отсутствие сетевых вызовов при
+saved-only, блокировка Economics на missing/stale current и сохранение cache.
+
+7. LIVE SMOKE, 29.11.2026, 21:00 UTC
+Сначала saved-only: assets=1190, venues=812, eligible=0, rejected=1190.
+Старые данные не стали актуальными только из-за пересчёта evaluated_at.
+Затем sync-funding --all-exchanges --symbols BTC,ADA --days 2:
+total=4, success=4, failed=0, events_inserted=16, events_existing=8,
+statistics_updated=12, current_updated=4. Discovery не запускался.
+Каждая история запрошена одной страницей; полный historical backfill не делался.
+
+Venue                Current          Mean14d            Median14d       Score   Result
+BTC Binance          0.00009076       0.000037993809524  0.00003823      71.90   ELIGIBLE
+BTC Bybit            0.00006499       0.000021819047619  0.00002192      57.81   ELIGIBLE
+ADA Binance          0.00005475      -0.000049232619048 -0.000058465     30.43   MEAN_TOO_LOW
+ADA Bybit           -0.00001652       0.000004398095238  0.00001946      47.48   POSITIVE_RATIO_LOW
+У всех четырёх: interval=8h, events/day=3, 14d events=42, quality=GOOD при smoke.
+Последняя realized выплата: 29.11.2026 16:00 UTC (Binance timestamp +2ms).
+Current snapshot принят Binance в 21:00:27.058628, Bybit в 21:00:30.626008 UTC.
+Пример BTC Binance: H=0.000038135523809524; D=0.000114406571428572/день;
+Strength=12.71. Best venue кандидата BTC: Binance, reliability=MEDIUM.
+
+refresh-opportunities --candidate-limit 2 --holding-days 7:
+COMPLETED; scanned=1; considered=4; analyzed=4; unavailable=4; errors=0;
+top_of_book_requests=4; books Binance=2, Bybit=2; duration=4.805s.
+Все BTC маршруты: HEDGE_MISMATCH_TOO_HIGH -> UNAVAILABLE/SIZING_UNAVAILABLE.
+Binance Spot -> Binance Perp: VWAP 59986.37 / 59955.70 USDT,
+entry basis=-0.000511282813079038; mismatch=0.039567680600068509 (~3.96%).
+Binance Spot -> Bybit Perp: VWAP 59986.37 / 59960.00 USDT,
+entry basis=-0.000439599862435417; mismatch тот же.
+Маршруты с Bybit Spot: VWAP Spot=59974.70 USDT, mismatch ~4.02%.
+Notional, funding/net result и break-even для неисполнимых hedges = unavailable,
+а не нулевая или положительная фиктивная прибыль. Балансы/комиссии не менялись.
+
+8. БД И RUNTIME
+Срез 21:03:08 UTC: symbols=1190; exchange_instruments=5844; routes=1259;
+funding_events=357186; funding_current=834; funding_statistics=2502;
+funding_candidates=1190 (все score_version=2); venue_evaluations=834;
+route_opportunities=183. Неактивные/отклонённые metadata остаются в БД.
+В этот момент fresh eligible assets=1, ready=0, rejected=1189;
+summary + TOP30 занимали 12.79ms, четыре свежих route records были UNAVAILABLE.
+Эти числа временные: current TTL истекает без работы collector.
+Повторный read-only срез 21:05:39 UTC, БЕЗ обновления snapshots:
+eligible=0, rejected=1190, TOP30=0, current routes=0. Истечение TTL сработало
+самостоятельно; /symbols и rejected view снова вернули HTTP 200.
+Venue evaluations: 812 version=2, 22 старых version=1 сохранены, но исключены
+из актуальной выдачи. Пересчёт saved-only охватывал только активные маршруты.
+Web запущен скрыто через существующие функции runtime manager:
+http://127.0.0.1:8000, /live подтверждает canonical root D:\FUNDING\app.
+/symbols, /symbols?filter=rejected, /routes, /funding, /settings: HTTP 200.
+/live: HTTP 200. /ready: HTTP 503, collector stopped_or_stale.
+Collector намеренно НЕ запускался: обычный запуск возобновит due metadata/
+backfill jobs, что выходило бы за ограниченный smoke. Автозапуска Windows нет.
+В /ready также видны прежние PARTIAL jobs history/backfill/ranking от 28.11;
+их восстановление этим пунктом не проверялось, ошибки не очищались вручную.
+
+9. ОГРАНИЧЕНИЯ И СЛЕДУЮЩИЙ ШАГ
+Это исследовательская оценка, не исполнение и не обещанный доход.
+Не получены подтверждённые пользователем четыре баланса, конечные maker/taker
+комиссии Tiger и финансовые параметры. Существующим fee review flags не
+приписывается новое подтверждение; все значения оставлены как были.
+Daily strength использует существующую estimated_events_per_day. Истории со
+сменой режима выплат могут остаться PARTIAL; Economics estimator не переделан.
+Per-event thresholds могут по-разному отбирать разные интервалы: это сохранённая
+политика, а не суточные пороги. Reliability остаётся функцией raw event count и
+quality, не вероятностью прибыли и не нормализованной длительностью наблюдений.
+Score/current cache консервативно становится неактуальным при смене current rate
+до следующего saved-only пересчёта. Для исполнения нужны новые стаканы/VWAP;
+existing cache TTL=300s не заменяет book freshness=10s.
+Нет live-демонстрации нового 1h/4h инструмента: равенство интервалов проверено
+unit tests; реальные BTC/ADA в smoke имеют 8h. Liquidity/sizing не подгонялись.
+Прежде чем двигаться дальше: подтвердить финансовые настройки и согласовать
+допустимый hedge mismatch; затем отдельно проверить recovery collector.
+
+10. ВНЕШНИЕ ИСТОЧНИКИ
+Realized history: Binance /fapi/v1/fundingRate, Bybit /v5/market/funding/history.
+Current: Binance /fapi/v1/premiumIndex и fundingInfo metadata; Bybit
+/v5/market/tickers и instruments-info metadata. Funding принадлежит Futures venue.
+Нативные realized fundingRate и fundingTime - source of truth истории;
+current/next estimate не подменяет выплаченную ставку. API rates не пересчитываются
+внутри хранения и не масштабируются повторно после изменений формулы биржи.
+Документация:
+https://www.binance.com/en/support/faq/detail/360033525031
+https://www.bybit.com/en/help-center/article/Funding-fee-calculation
+https://announcements.bybit.com/en/article/update-to-funding-rate-calculation-formula-for-perpetual-contracts--art9f3b40f8766e/
+Bybit объявил поэтапное изменение формулы 24/26.11 и 01.12.2026 без изменения
+прошлых выплат. Поэтому mean14d остаётся исторической статистикой, не гарантией
+будущей доходности. Старые события намеренно не пересчитывались.
+
+11. GIT
+git status --short: 20 изменённых tracked файлов и 6 untracked новых файлов,
+все перечислены в разделе 4. Staged changes отсутствуют.
+git diff --stat: 20 files changed, 484 insertions(+), 146 deletions(-).
+Этот стандартный diff --stat не включает шесть ещё не добавленных новых файлов.
+git diff --check не сообщил ошибок. Commit и push не выполнялись.

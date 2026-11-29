@@ -197,7 +197,7 @@ def _status_ru(value: object) -> str:
         "READY_FOR_ANALYSIS": "Готово к анализу",
         "DISCOVERED": "Обнаружен",
         "FUNDING_ELIGIBLE": "Фандинг подходит",
-        "DATA_UNAVAILABLE": "Данные недоступны",
+        "DATA_UNAVAILABLE": "Данные недоступны или устарели",
         "HIGH": "Высокая",
         "MEDIUM": "Средняя",
         "LOW": "Низкая",
@@ -427,13 +427,13 @@ async def dashboard(request: Request) -> HTMLResponse:
     trading_settings = await services.settings_repo.get()
     stats = await services.symbols.dashboard_stats(trading_settings)
     multi_stats = await ExchangeInstrumentRepository(services.db).dashboard_stats()
-    candidate_summary = await FundingCandidateRepository(services.db).status_summary()
+    candidate_summary = await _candidate_repo(services).status_summary()
     observer_summary = await FundingSettlementObservationRepository(services.db).summary(
         tracked_instruments=(
             multi_stats.binance_funding_instruments + multi_stats.bybit_funding_instruments
         )
     )
-    opportunity_repo = OpportunityRepository(services.db)
+    opportunity_repo = _opportunity_repo(services)
     top_opportunities = await opportunity_repo.top_current(
         limit=5,
         stale_seconds=services.settings.opportunity_stale_seconds,
@@ -521,7 +521,7 @@ async def symbols_page(
     settings = await services.settings_repo.get()
     if _checkbox(show_rejected):
         filter_name = "rejected"
-    candidate_repo = FundingCandidateRepository(services.db)
+    candidate_repo = _candidate_repo(services)
     statuses, show_all = _candidate_filter(filter_name)
     total = await candidate_repo.count_candidates(
         show_rejected=show_all,
@@ -551,7 +551,7 @@ async def symbols_page(
     context = {
         "active": "symbols",
         "candidates": candidates,
-        "candidate_summary": await FundingCandidateRepository(services.db).status_summary(),
+        "candidate_summary": await _candidate_repo(services).status_summary(),
         "settings": settings,
         "quote_asset": settings.quote_asset,
         "search": search,
@@ -838,7 +838,7 @@ async def _routes_context(
     parsed_status = _parse_opportunity_status(status)
     parsed_min_score = _parse_optional_decimal(min_score)
     parsed_min_return = _parse_optional_percent(min_return)
-    opportunity_repo = OpportunityRepository(services.db)
+    opportunity_repo = _opportunity_repo(services)
     total_routes = await opportunity_repo.count_results(
         asset=symbol or None,
         status=parsed_status,
@@ -1074,7 +1074,7 @@ async def _route_detail_response(
         allocations=allocations,
         markets={route_id: market} if market is not None else {},
     ).get(route_id)
-    opportunity = await OpportunityRepository(services.db).get_by_route_id(route_id)
+    opportunity = await _opportunity_repo(services).get_by_route_id(route_id)
     opportunity_stale_after = datetime.now(UTC) - timedelta(
         seconds=services.settings.opportunity_stale_seconds
     )
@@ -1810,7 +1810,7 @@ async def _symbols_partial(
         offset=0,
         limit=DEFAULT_PAGE_SIZE,
     )
-    total = await FundingCandidateRepository(services.db).count_candidates(
+    total = await _candidate_repo(services).count_candidates(
         statuses=(CandidateStatus.FUNDING_ELIGIBLE, CandidateStatus.READY_FOR_ANALYSIS)
     )
     pagination = build_pagination(
@@ -1824,7 +1824,7 @@ async def _symbols_partial(
         {
             "active": "symbols",
             "candidates": candidates,
-            "candidate_summary": await FundingCandidateRepository(services.db).status_summary(),
+            "candidate_summary": await _candidate_repo(services).status_summary(),
             "settings": settings,
             "quote_asset": settings.quote_asset,
             "search": "",
@@ -1850,7 +1850,7 @@ async def _candidate_rows(
     limit: int,
 ) -> tuple[object, ...]:
     statuses, show_all = _candidate_filter(filter_name)
-    return await FundingCandidateRepository(services.db).list_candidates(
+    return await _candidate_repo(services).list_candidates(
         show_rejected=show_all,
         statuses=statuses,
         search=search,
@@ -1876,6 +1876,18 @@ def _candidate_filter(
     )
 
 
+def _candidate_repo(services: WebServices) -> FundingCandidateRepository:
+    return FundingCandidateRepository(
+        services.db, current_stale_seconds=services.settings.current_funding_stale_seconds
+    )
+
+
+def _opportunity_repo(services: WebServices) -> OpportunityRepository:
+    return OpportunityRepository(
+        services.db, current_stale_seconds=services.settings.current_funding_stale_seconds
+    )
+
+
 def _candidate_discovery_service(services: WebServices) -> FundingCandidateDiscoveryService:
     sync_repo = FundingSyncRepository(services.db)
     current_repo = FundingCurrentRepository(services.db)
@@ -1889,7 +1901,7 @@ def _candidate_discovery_service(services: WebServices) -> FundingCandidateDisco
         instruments=ExchangeInstrumentRepository(services.db),
         routes=StrategyRouteRepository(services.db),
         settings_repo=services.settings_repo,
-        candidates=FundingCandidateRepository(services.db),
+        candidates=_candidate_repo(services),
         funding_sync=MultiExchangeFundingSyncService(
             sync_repo,
             FundingEventRepository(services.db),
@@ -1914,7 +1926,7 @@ def _opportunity_service(services: WebServices) -> OpportunityRankingService:
         settings=services.settings,
         registry=services.exchange_registry,
         settings_repo=services.settings_repo,
-        candidates=FundingCandidateRepository(services.db),
+        candidates=_candidate_repo(services),
         instruments=ExchangeInstrumentRepository(services.db),
         routes=StrategyRouteRepository(services.db),
         fee_schedules=FeeScheduleRepository(services.db),
@@ -1923,8 +1935,9 @@ def _opportunity_service(services: WebServices) -> OpportunityRankingService:
         route_markets=RouteMarketSnapshotRepository(services.db),
         funding_statistics=FundingStatisticsRepository(services.db),
         funding_sync=FundingSyncRepository(services.db),
-        opportunities=OpportunityRepository(services.db),
+        opportunities=_opportunity_repo(services),
         db=services.db,
+        candidate_refresh=_candidate_discovery_service(services).refresh_saved,
     )
 
 

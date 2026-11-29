@@ -13,6 +13,8 @@ from funding_terminal.domain.enums import (
 )
 from funding_terminal.domain.funding import FundingTrend
 
+FUNDING_SCORE_VERSION = 2
+
 
 @dataclass(frozen=True, slots=True)
 class FundingCandidateVenueEvaluation:
@@ -38,6 +40,8 @@ class FundingCandidateVenueEvaluation:
     funding_event_count: int
     rejection_reason: CandidateRejectionReason | None
     evaluated_at: datetime
+    score_version: int = FUNDING_SCORE_VERSION
+    is_current: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +69,8 @@ class FundingCandidate:
     analysis_ready_routes_count: int
     rejection_reason: CandidateRejectionReason | None
     evaluated_at: datetime
+    score_version: int = FUNDING_SCORE_VERSION
+    is_current: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,6 +5,10 @@ class FundingTerminalError(Exception):
     """Base application exception with a user-safe message."""
 
 
+class JobAlreadyRunningError(FundingTerminalError):
+    pass
+
+
 class ImportValidationError(FundingTerminalError):
     pass
 

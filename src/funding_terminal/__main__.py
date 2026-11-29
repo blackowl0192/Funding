@@ -189,6 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
     funding_observer_parser.add_argument("--symbols", default="")
     funding_observer_parser.add_argument("--poll-seconds", type=int, default=None)
     refresh_candidates_parser = subparsers.add_parser("refresh-candidates")
+    refresh_candidates_parser.add_argument("--saved-only", action="store_true")
     refresh_candidates_parser.add_argument(
         "--exchange", action="append", choices=_exchange_choices()
     )
@@ -606,7 +607,19 @@ async def _refresh_candidates(
     settings: Settings,
     args: argparse.Namespace,
 ) -> int:
-    result = await _candidate_discovery_service(db, registry, settings).refresh(
+    discovery = _candidate_discovery_service(db, registry, settings)
+    if args.saved_only:
+        if args.exchange:
+            print(
+                "error: --saved-only evaluates all saved venues; omit --exchange", file=sys.stderr
+            )
+            return 2
+        candidates, evaluations = await discovery.refresh_saved()
+        print("mode: SAVED_DATA_ONLY")
+        print(f"assets: {len(candidates)}")
+        print(f"venues: {len(evaluations)}")
+        return 0
+    result = await discovery.refresh(
         exchanges=_parse_candidate_exchanges(args),
     )
     for line in format_candidate_refresh_lines(result):
@@ -618,7 +631,9 @@ async def _candidates(db: Database, args: argparse.Namespace) -> int:
     if args.limit < 1:
         print("error: --limit must be positive", file=sys.stderr)
         return 2
-    rows = await FundingCandidateRepository(db).list_candidates(
+    rows = await FundingCandidateRepository(
+        db, current_stale_seconds=get_settings().current_funding_stale_seconds
+    ).list_candidates(
         show_rejected=args.show_rejected,
         sort=args.sort,
         direction=args.direction,
@@ -630,7 +645,9 @@ async def _candidates(db: Database, args: argparse.Namespace) -> int:
 
 
 async def _candidate_status(db: Database) -> int:
-    summary = await FundingCandidateRepository(db).status_summary()
+    summary = await FundingCandidateRepository(
+        db, current_stale_seconds=get_settings().current_funding_stale_seconds
+    ).status_summary()
     print(f"discovered_assets: {summary.discovered_assets}")
     print(f"assets_with_routes: {summary.assets_with_routes}")
     print(f"funding_eligible: {summary.funding_eligible}")
@@ -687,7 +704,9 @@ async def _opportunities(db: Database, args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    rows = await OpportunityRepository(db).list_results(
+    rows = await OpportunityRepository(
+        db, current_stale_seconds=get_settings().current_funding_stale_seconds
+    ).list_results(
         status=OpportunityStatus(args.status) if args.status else None,
         spot_exchange=_parse_optional_exchange(args.spot_exchange),
         futures_exchange=_parse_optional_exchange(args.futures_exchange),
@@ -969,7 +988,9 @@ def _candidate_discovery_service(
         instruments=ExchangeInstrumentRepository(db),
         routes=StrategyRouteRepository(db),
         settings_repo=SettingsRepository(db),
-        candidates=FundingCandidateRepository(db),
+        candidates=FundingCandidateRepository(
+            db, current_stale_seconds=settings.current_funding_stale_seconds
+        ),
         funding_sync=MultiExchangeFundingSyncService(
             sync_repo,
             FundingEventRepository(db),
@@ -996,7 +1017,9 @@ def _opportunity_service(
         settings=settings,
         registry=registry,
         settings_repo=SettingsRepository(db),
-        candidates=FundingCandidateRepository(db),
+        candidates=FundingCandidateRepository(
+            db, current_stale_seconds=settings.current_funding_stale_seconds
+        ),
         instruments=ExchangeInstrumentRepository(db),
         routes=StrategyRouteRepository(db),
         fee_schedules=FeeScheduleRepository(db),
@@ -1005,8 +1028,11 @@ def _opportunity_service(
         route_markets=RouteMarketSnapshotRepository(db),
         funding_statistics=FundingStatisticsRepository(db),
         funding_sync=FundingSyncRepository(db),
-        opportunities=OpportunityRepository(db),
+        opportunities=OpportunityRepository(
+            db, current_stale_seconds=settings.current_funding_stale_seconds
+        ),
         db=db,
+        candidate_refresh=_candidate_discovery_service(db, registry, settings).refresh_saved,
     )
 
 

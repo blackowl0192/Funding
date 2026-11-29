@@ -9,6 +9,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from funding_terminal.domain.enums import FeeDeductionAsset
+from funding_terminal.domain.funding import DEFAULT_CURRENT_FUNDING_STALE_SECONDS
 
 
 class Settings(BaseSettings):
@@ -26,6 +27,7 @@ class Settings(BaseSettings):
     market_data_stale_seconds: int = Field(default=10, gt=0)
     promised_funding_capture_minutes_before: int = Field(default=5, gt=0)
     funding_observer_poll_seconds: int = Field(default=60, gt=0)
+    current_funding_stale_seconds: int = Field(default=DEFAULT_CURRENT_FUNDING_STALE_SECONDS, gt=0)
     collector_poll_seconds: int = Field(default=5, gt=0)
     collector_metadata_seconds: int = Field(default=21600, ge=60)
     collector_history_batch_size: int = Field(default=10, ge=1, le=100)

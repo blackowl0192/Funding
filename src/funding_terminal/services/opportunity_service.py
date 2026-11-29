@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -22,9 +23,10 @@ from funding_terminal.domain.enums import (
     OpportunityReasonCode,
     OpportunityStatus,
 )
-from funding_terminal.domain.errors import FundingTerminalError
-from funding_terminal.domain.funding import DataQuality, FundingTableRow, funding_statistics_quality
+from funding_terminal.domain.errors import FundingTerminalError, JobAlreadyRunningError
+from funding_terminal.domain.funding import DataQuality, FundingTableRow, funding_inputs_quality
 from funding_terminal.domain.funding_candidates import (
+    FUNDING_SCORE_VERSION,
     FundingCandidate,
     FundingCandidateVenueEvaluation,
 )
@@ -119,6 +121,7 @@ class OpportunityRankingService:
         funding_sync: FundingSyncRepository,
         opportunities: OpportunityRepository,
         db: Database | None = None,
+        candidate_refresh: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._settings = settings
         self._registry = registry
@@ -134,6 +137,7 @@ class OpportunityRankingService:
         self._funding_sync = funding_sync
         self._opportunities = opportunities
         self._db = db
+        self._candidate_refresh = candidate_refresh
 
     async def refresh(
         self,
@@ -149,7 +153,10 @@ class OpportunityRankingService:
         return await self._refresh(candidate_limit=candidate_limit, holding_days=holding_days)
 
     async def _refresh(
-        self, *, candidate_limit: int | None, holding_days: Decimal | None,
+        self,
+        *,
+        candidate_limit: int | None,
+        holding_days: Decimal | None,
     ) -> OpportunityRefreshResult:
         selected_limit = candidate_limit or self._settings.opportunity_input_candidates_limit
         selected_holding_days = holding_days or self._settings.opportunity_holding_days
@@ -167,13 +174,17 @@ class OpportunityRankingService:
         routes_analyzed = 0
         attempted_route_ids: list[int] = []
         try:
+            if self._candidate_refresh is not None:
+                with suppress(JobAlreadyRunningError):
+                    await self._candidate_refresh()
             revision = await self._opportunities.configuration_revision()
             candidates = await self._load_candidates(selected_limit)
             candidates_scanned = len(candidates)
             contexts = await self._route_contexts(candidates)
             routes_considered = len(contexts)
-            attempted_route_ids = [context.route.id for context in contexts
-                                   if context.route.id is not None]
+            attempted_route_ids = [
+                context.route.id for context in contexts if context.route.id is not None
+            ]
             await self._opportunities.mark_attempts(attempted_route_ids)
             prefiltered, unavailable = await self._prefilter(contexts)
             routes_prefiltered = len(unavailable)
@@ -210,8 +221,12 @@ class OpportunityRankingService:
             if await self._opportunities.configuration_revision() != revision:
                 raise FundingTerminalError("Financial settings changed during refresh; retry.")
             results = tuple(
-                replace(item, configuration_revision=revision, holding_days=selected_holding_days,
-                        is_current=True)
+                replace(
+                    item,
+                    configuration_revision=revision,
+                    holding_days=selected_holding_days,
+                    is_current=True,
+                )
                 for item in sorted((*unavailable, *analyzed), key=_result_sort_key)
             )
             await self._opportunities.upsert_results(results)
@@ -290,8 +305,7 @@ class OpportunityRankingService:
                 venues[route.futures_instrument_id],
             )
             for route in routes
-            if route.symbol_id in candidate_by_symbol
-            and route.futures_instrument_id in venues
+            if route.symbol_id in candidate_by_symbol and route.futures_instrument_id in venues
         )
 
     async def _prefilter(
@@ -323,9 +337,11 @@ class OpportunityRankingService:
                 context, funding=funding_by_id.get(context.route.futures_instrument_id)
             )
             stats = context.funding.statistics_14d if context.funding else None
-            if stats is None or funding_statistics_quality(stats) in {
-                DataQuality.STALE, DataQuality.INSUFFICIENT
-            }:
+            if funding_inputs_quality(
+                stats,
+                context.funding.current if context.funding else None,
+                current_stale_seconds=self._settings.current_funding_stale_seconds,
+            ) in {DataQuality.STALE, DataQuality.INSUFFICIENT}:
                 unavailable.append(
                     _unavailable_result(context, OpportunityReasonCode.DATA_UNAVAILABLE)
                 )
@@ -365,8 +381,9 @@ class OpportunityRankingService:
     ) -> tuple[tuple[RouteOpportunityResult, ...], tuple[str, ...], OpportunityApiVolume]:
         semaphore = asyncio.Semaphore(self._settings.opportunity_max_concurrency)
         trading_settings = await self._settings_repo.get()
-        books = OrderBookService(self._registry, self._routes,
-                                stale_seconds=self._settings.market_data_stale_seconds)
+        books = OrderBookService(
+            self._registry, self._routes, stale_seconds=self._settings.market_data_stale_seconds
+        )
         tasks = [
             self._analyze_one(
                 context,
@@ -478,6 +495,13 @@ def _prefilter_reason(
         return OpportunityReasonCode.INSTRUMENT_UNAVAILABLE
     if context.venue.data_quality in {"INSUFFICIENT", "STALE"}:
         return OpportunityReasonCode.DATA_UNAVAILABLE
+    if (
+        not context.venue.is_current
+        or not context.candidate.is_current
+        or context.venue.score_version != FUNDING_SCORE_VERSION
+        or context.candidate.score_version != FUNDING_SCORE_VERSION
+    ):
+        return OpportunityReasonCode.DATA_UNAVAILABLE
     spot_fee = _fee_schedule(schedules, route, route.spot_exchange, MarketType.SPOT)
     futures_fee = _fee_schedule(schedules, route, route.futures_exchange, MarketType.PERPETUAL)
     if (
@@ -587,9 +611,7 @@ def _score(
     )
     mismatch = abs(hedge_mismatch or ZERO)
     mismatch_cap = max(settings.max_hedge_mismatch_rate, Decimal("0.00000001"))
-    hedge_component = _clamp(
-        HUNDRED - (mismatch / mismatch_cap) * HUNDRED
-    )
+    hedge_component = _clamp(HUNDRED - (mismatch / mismatch_cap) * HUNDRED)
     score = _clamp(
         net_component * WEIGHTS["net"]
         + funding_component * WEIGHTS["funding"]
@@ -817,9 +839,7 @@ def format_opportunity_refresh_lines(result: OpportunityRefreshResult) -> list[s
 
 
 def format_opportunity_lines(rows: Sequence[RouteOpportunityResult]) -> list[str]:
-    header = (
-        "ASSET    SPOT     FUTURES  SCORE   STATUS       NET_USDT     RETURN     FUNDING"
-    )
+    header = "ASSET    SPOT     FUTURES  SCORE   STATUS       NET_USDT     RETURN     FUNDING"
     lines = [header]
     for item in rows:
         net = item.expected_net_result if item.expected_net_result is not None else ZERO

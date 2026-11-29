@@ -154,12 +154,12 @@
         </select>
       </label>
       <label>
-        <span>Минимальный средний фандинг, %</span>
+        <span>Минимальный средний фандинг, % за выплату</span>
         <input name="candidate_min_mean_funding_rate" type="number" min="0" step="0.000001"
                value="{{ settings.candidate_min_mean_funding_rate|percent }}" required>
       </label>
       <label>
-        <span>Минимальная медиана фандинга, %</span>
+        <span>Минимальная медиана фандинга, % за выплату</span>
         <input name="candidate_min_median_funding_rate" type="number" min="0" step="0.000001"
                value="{{ settings.candidate_min_median_funding_rate|percent }}" required>
       </label>
@@ -179,7 +179,7 @@
                value="{{ settings.candidate_min_funding_events }}" required>
       </label>
       <label>
-        <span>Макс. отрицательный текущий фандинг, %</span>
+        <span>Макс. отрицательный текущий фандинг, % за выплату</span>
         <input name="candidate_max_current_negative_rate" type="number" max="0" step="0.000001"
                value="{{ settings.candidate_max_current_negative_rate|percent }}" required>
       </label>

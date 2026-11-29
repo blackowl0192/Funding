@@ -14,7 +14,6 @@ import asyncpg
 from funding_terminal.config import Settings
 from funding_terminal.db.database import Database
 from funding_terminal.exchange.registry import ExchangeAdapterRegistry
-from funding_terminal.repositories.candidate_repository import FundingCandidateRepository
 from funding_terminal.repositories.exchange_repository import (
     ExchangeInstrumentRepository,
     StrategyRouteRepository,
@@ -25,7 +24,6 @@ from funding_terminal.repositories.funding_repository import (
     FundingStatisticsRepository,
     FundingSyncRepository,
 )
-from funding_terminal.repositories.settings_repository import SettingsRepository
 from funding_terminal.repositories.symbol_repository import SymbolRepository
 from funding_terminal.services.exchange_service import InstrumentSyncService, RouteGenerationService
 from funding_terminal.services.funding_candidate_service import FundingCandidateDiscoveryService
@@ -233,9 +231,13 @@ class CollectorService:
                 LEFT JOIN funding_sync_state ss ON ss.futures_instrument_id=ei.id
                 LEFT JOIN funding_statistics st ON st.futures_instrument_id=ei.id
                     AND st.window_days=14
+                LEFT JOIN funding_current fc ON fc.futures_instrument_id=ei.id
                 JOIN symbols s ON s.id=sr.symbol_id
                 WHERE sr.route_status='ACTIVE' AND sr.route_eligible AND s.enabled
-                  AND (ss.history_synced_at IS NULL OR (
+                  AND (ss.history_synced_at IS NULL
+                    OR (fc.funding_interval_hours IS NOT NULL AND
+                        st.funding_interval_hours IS DISTINCT FROM fc.funding_interval_hours)
+                    OR (
                     COALESCE(st.last_event_at, 'epoch'::timestamptz)
                         + COALESCE(st.funding_interval_hours, 1) * interval '1 hour'
                         + interval '30 seconds' <= NOW()
@@ -303,24 +305,8 @@ class CollectorService:
         return JobOutcome({"processed": processed, "inserted": inserted}, tuple(errors))
 
     async def _candidates(self, _checkpoint: Mapping[str, object]) -> JobOutcome:
-        async with self._db.job_lock("candidates"):
-            assets = tuple(
-                asset for _, asset in await SymbolRepository(self._db).list_canonical_assets()
-            )
-            routes = await StrategyRouteRepository(self._db).list_routes(eligible_only=True)
-            candidates, evaluations = await self._discovery.evaluate_candidates(
-                await SettingsRepository(self._db).get(),
-                base_assets=assets,
-                routes=routes,
-                evaluated_at=datetime.now(UTC),
-            )
-            repo = FundingCandidateRepository(self._db)
-            async with self._db.transaction() as connection:
-                # Both publications use one transaction-bound connection.
-                repo = FundingCandidateRepository(connection)
-                await repo.upsert_venue_evaluations(evaluations)
-                await repo.upsert_candidates(candidates)
-            return JobOutcome({"assets": len(candidates), "venues": len(evaluations)})
+        candidates, evaluations = await self._discovery.refresh_saved()
+        return JobOutcome({"assets": len(candidates), "venues": len(evaluations)})
 
     async def _rank(self, _checkpoint: Mapping[str, object]) -> JobOutcome:
         result = await self._ranking.refresh()

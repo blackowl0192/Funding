@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -18,6 +18,7 @@ from funding_terminal.domain.enums import (
 )
 from funding_terminal.domain.funding import (
     DataQuality,
+    FundingCurrent,
     FundingStatistics,
     FundingTableRow,
     FundingTrend,
@@ -67,6 +68,15 @@ async def test_feasible_sizing_still_calculates_economics() -> None:
     assert computation.sizing.result.status == HedgeSizingStatus.FEASIBLE
     assert computation.economics.selected.status != EconomicsStatus.UNAVAILABLE
     assert computation.economics.selected.funding_income > Decimal("0")
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_economics_blocks_expired_or_missing_current_funding(missing: bool) -> None:
+    repo = FakeStatisticsRepo()
+    repo.missing_current = missing
+    repo.current_age_seconds = 181
+    computation = await _calculate(stats_repo=repo)
+    assert computation.economics.selected.status == EconomicsStatus.UNAVAILABLE
 
 
 @pytest.mark.asyncio
@@ -252,6 +262,21 @@ class FakeSettingsRepo:
 class FakeStatisticsRepo:
     def __init__(self) -> None:
         self.exchange_seen: Exchange | None = None
+        self.current_age_seconds = 0
+        self.missing_current = False
+
+    def _current(self, instrument_id: int, exchange: Exchange) -> FundingCurrent | None:
+        if self.missing_current:
+            return None
+        now = datetime.now(UTC)
+        return FundingCurrent(
+            symbol_id=1, futures_symbol="ADAUSDT", mark_price=Decimal("100"),
+            index_price=Decimal("100"), last_funding_rate=Decimal("0.0001"),
+            next_funding_time=now+timedelta(hours=8), interest_rate=None,
+            funding_interval_hours=Decimal("8"),
+            updated_at=now-timedelta(seconds=self.current_age_seconds),
+            exchange=exchange, futures_instrument_id=instrument_id,
+        )
 
     async def list_table_rows(self, settings, **kwargs):  # noqa: ANN001
         self.exchange_seen = kwargs["exchange"]
@@ -261,7 +286,7 @@ class FakeStatisticsRepo:
                 base_asset="ADA",
                 futures_symbol="ADAUSDT",
                 futures_instrument_id=30,
-                current=None,
+                current=self._current(30, Exchange.BINANCE),
                 primary_statistics=_stats(Decimal("0.0001")),
                 statistics_7d=None,
                 statistics_14d=_stats(Decimal("0.0001")),
@@ -275,7 +300,7 @@ class FakeStatisticsRepo:
                 base_asset="ADA",
                 futures_symbol="ADAUSDT",
                 futures_instrument_id=20,
-                current=None,
+                current=self._current(20, Exchange.BYBIT),
                 primary_statistics=_stats(Decimal("0.0003")),
                 statistics_7d=None,
                 statistics_14d=_stats(Decimal("0.0003")),

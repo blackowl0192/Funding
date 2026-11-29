@@ -6,11 +6,14 @@ from decimal import Decimal
 
 from funding_terminal.db.database import Database
 from funding_terminal.domain.enums import Exchange, OpportunityReasonCode, OpportunityStatus
+from funding_terminal.domain.funding import DEFAULT_CURRENT_FUNDING_STALE_SECONDS
+from funding_terminal.domain.funding_candidates import FUNDING_SCORE_VERSION
 from funding_terminal.domain.opportunities import (
     OpportunityRefreshRun,
     OpportunityScoreComponents,
     RouteOpportunityResult,
 )
+from funding_terminal.repositories.funding_freshness import funding_inputs_current_sql
 
 OPPORTUNITY_SORT_COLUMNS = {
     "score": "opportunity_score",
@@ -21,8 +24,16 @@ OPPORTUNITY_SORT_COLUMNS = {
     "updated": "evaluated_at",
 }
 
+
 # Freshness in time is checked separately by callers with their configured TTL.
-CURRENT_INPUTS = """
+def _current_inputs(current_stale_seconds: int) -> str:
+    funding = funding_inputs_current_sql(
+        "fi.id",
+        evaluated_sql="route_opportunities.evaluated_at",
+        rate_sql="route_opportunities.current_funding",
+        current_stale_seconds=current_stale_seconds,
+    )
+    return f"""
     configuration_revision = (SELECT revision FROM configuration_revision WHERE id = 1)
     AND attempt_status = 'COMPLETED'
     AND EXISTS (
@@ -35,17 +46,30 @@ CURRENT_INPUTS = """
           AND si.status = 'TRADING' AND si.trading_allowed
           AND fi.status = 'TRADING' AND fi.trading_allowed
           AND s.enabled AND s.strategy_eligible
+          AND {funding}
+          AND EXISTS (
+              SELECT 1 FROM funding_candidate_venue_evaluations fve
+              WHERE fve.futures_instrument_id=fi.id AND fve.symbol_id=sr.symbol_id
+                AND fve.score_version={FUNDING_SCORE_VERSION}
+                AND fve.status IN ('FUNDING_ELIGIBLE','READY_FOR_ANALYSIS')
+          )
           AND NOT EXISTS (
               SELECT 1 FROM market_quotes mq
               WHERE mq.instrument_id IN (si.id, fi.id) AND NOT mq.is_valid
           )
     )
-"""
+    """
+
+
+CURRENT_INPUTS = _current_inputs(DEFAULT_CURRENT_FUNDING_STALE_SECONDS)
 
 
 class OpportunityRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(
+        self, db: Database, *, current_stale_seconds: int = DEFAULT_CURRENT_FUNDING_STALE_SECONDS
+    ) -> None:
         self._db = db
+        self._inputs_sql = _current_inputs(current_stale_seconds)
 
     async def configuration_revision(self) -> int:
         value = await self._db.fetchval("SELECT revision FROM configuration_revision WHERE id = 1")
@@ -60,7 +84,9 @@ class OpportunityRepository:
             SET attempt_status = $2, last_attempt_at = NOW(), last_error = $3
             WHERE route_id = ANY($1::bigint[])
             """,
-            list(route_ids), "FAILED" if error else "RUNNING", error,
+            list(route_ids),
+            "FAILED" if error else "RUNNING",
+            error,
         )
 
     async def start_run(
@@ -254,7 +280,7 @@ class OpportunityRepository:
     async def get_by_route_id(self, route_id: int) -> RouteOpportunityResult | None:
         row = await self._db.fetchrow(
             f"""
-            SELECT *, ({CURRENT_INPUTS}) AS is_current
+            SELECT *, ({self._inputs_sql}) AS is_current
             FROM route_opportunities
             WHERE route_id = $1
             """,
@@ -281,6 +307,7 @@ class OpportunityRepository:
             min_score=min_score,
             min_return=min_return,
             fresh_after=fresh_after,
+            inputs_sql=self._inputs_sql,
         )
         value = await self._db.fetchval(
             f"""
@@ -315,6 +342,7 @@ class OpportunityRepository:
             min_score=min_score,
             min_return=min_return,
             fresh_after=fresh_after,
+            inputs_sql=self._inputs_sql,
         )
         params.append(limit)
         limit_param = len(params)
@@ -323,7 +351,7 @@ class OpportunityRepository:
         order = _order_by(sort, direction)
         rows = await self._db.fetch(
             f"""
-            SELECT *, ({CURRENT_INPUTS}) AS is_current
+            SELECT *, ({self._inputs_sql}) AS is_current
             FROM route_opportunities
             {where}
             ORDER BY {order}
@@ -368,6 +396,7 @@ def _filters(
     min_score: Decimal | None,
     min_return: Decimal | None,
     fresh_after: datetime | None,
+    inputs_sql: str = CURRENT_INPUTS,
 ) -> tuple[str, list[object]]:
     clauses: list[str] = []
     params: list[object] = []
@@ -392,7 +421,7 @@ def _filters(
     if fresh_after is not None:
         params.append(fresh_after)
         clauses.append(f"evaluated_at >= ${len(params)}")
-        clauses.append(f"({CURRENT_INPUTS})")
+        clauses.append(f"({inputs_sql})")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return where, params
 
