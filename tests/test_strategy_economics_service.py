@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -50,6 +51,7 @@ async def test_economics_service_uses_futures_instrument_funding_source() -> Non
 async def test_critical_sizing_status_makes_economics_unavailable() -> None:
     computation = await _calculate(
         futures_step=Decimal("1"),
+        spot_min_notional=Decimal("1000"),
         settings=Settings(
             database_url="postgresql://example",
             max_hedge_mismatch_rate=Decimal("0.0001"),
@@ -59,6 +61,22 @@ async def test_critical_sizing_status_makes_economics_unavailable() -> None:
     assert computation.sizing.result.status == HedgeSizingStatus.HEDGE_MISMATCH_TOO_HIGH
     assert computation.economics.selected.status == EconomicsStatus.UNAVAILABLE
     assert any("HEDGE_MISMATCH_TOO_HIGH" in item for item in computation.economics.warnings)
+
+
+async def test_reduced_rounded_hedge_reaches_economics_with_final_prices() -> None:
+    computation = await _calculate(
+        futures_step=Decimal("1"),
+        settings=Settings(database_url="", max_hedge_mismatch_rate=Decimal("0.0001")),
+    )
+    result = computation.sizing.result
+    assert result.status == HedgeSizingStatus.FEASIBLE
+    assert result.gross_spot_base_quantity < Decimal("10")
+    assert result.delta_mismatch_rate <= Decimal("0.0001")
+    assert computation.economics.selected.status != EconomicsStatus.UNAVAILABLE
+    assert (
+        computation.sizing.analysis.futures_estimate.requested_base_quantity
+        == result.futures_quantity
+    )
 
 
 @pytest.mark.asyncio
@@ -152,22 +170,24 @@ async def test_review_required_bybit_fee_blocks_economics() -> None:
     )
 
     assert computation.economics.selected.status == EconomicsStatus.UNAVAILABLE
-    assert any(
-        "FEE_SCHEDULE_REVIEW_REQUIRED" in item for item in computation.economics.warnings
-    )
+    assert any("FEE_SCHEDULE_REVIEW_REQUIRED" in item for item in computation.economics.warnings)
 
 
 async def _calculate(
     *,
     fee_schedules: tuple[FeeSchedule, ...] | None = None,
     futures_step: Decimal = Decimal("0.0001"),
+    spot_min_notional: Decimal = Decimal("1"),
     settings: Settings | None = None,
     stats_repo: FakeStatisticsRepo | None = None,
 ):
     return await StrategyEconomicsService(
         FakeRegistry(),  # type: ignore[arg-type]
         FakeRouteRepo(),  # type: ignore[arg-type]
-        FakeInstrumentRepo(futures_step=futures_step),  # type: ignore[arg-type]
+        FakeInstrumentRepo(  # type: ignore[arg-type]
+            futures_step=futures_step,
+            spot_min_notional=spot_min_notional,
+        ),
         FakeCapitalRepo(),  # type: ignore[arg-type]
         FakeFeeRepo(fee_schedules),  # type: ignore[arg-type]
         FakeSettingsRepo(),  # type: ignore[arg-type]
@@ -204,12 +224,21 @@ class FakeRouteRepo:
 
 
 class FakeInstrumentRepo:
-    def __init__(self, *, futures_step: Decimal = Decimal("0.0001")) -> None:
+    def __init__(
+        self,
+        *,
+        futures_step: Decimal = Decimal("0.0001"),
+        spot_min_notional: Decimal = Decimal("1"),
+    ) -> None:
         self._futures_step = futures_step
+        self._spot_min_notional = spot_min_notional
 
     async def get_by_ids(self, instrument_ids):  # noqa: ANN001
         return (
-            _instrument(10, Exchange.BINANCE, MarketType.SPOT),
+            replace(
+                _instrument(10, Exchange.BINANCE, MarketType.SPOT),
+                minimum_notional=self._spot_min_notional,
+            ),
             _instrument(
                 20,
                 Exchange.BYBIT,
@@ -270,12 +299,17 @@ class FakeStatisticsRepo:
             return None
         now = datetime.now(UTC)
         return FundingCurrent(
-            symbol_id=1, futures_symbol="ADAUSDT", mark_price=Decimal("100"),
-            index_price=Decimal("100"), last_funding_rate=Decimal("0.0001"),
-            next_funding_time=now+timedelta(hours=8), interest_rate=None,
+            symbol_id=1,
+            futures_symbol="ADAUSDT",
+            mark_price=Decimal("100"),
+            index_price=Decimal("100"),
+            last_funding_rate=Decimal("0.0001"),
+            next_funding_time=now + timedelta(hours=8),
+            interest_rate=None,
             funding_interval_hours=Decimal("8"),
-            updated_at=now-timedelta(seconds=self.current_age_seconds),
-            exchange=exchange, futures_instrument_id=instrument_id,
+            updated_at=now - timedelta(seconds=self.current_age_seconds),
+            exchange=exchange,
+            futures_instrument_id=instrument_id,
         )
 
     async def list_table_rows(self, settings, **kwargs):  # noqa: ANN001

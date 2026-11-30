@@ -20,6 +20,8 @@ from older settings or failed attempts are diagnostic only, not current opportun
 Completed work and current limitations: [project status](Status_Stage/PROJECT_WORK_STATUS_2026-11-28.txt).
 Reliability plan items 0-6 are complete. User-authorized item 7 adds comparable daily funding
 strength and strict input freshness; see [financial ranking](Status_Stage/FINANCIAL_RANKING_REPORT_2026-11-29.txt).
+Item 8 adds bounded lot-aligned sizing and final-quantity VWAP; see
+[executable hedge sizing](Status_Stage/EXECUTABLE_HEDGE_REPORT_2026-11-30.txt).
 
 Use Python 3.14 and PostgreSQL. `constraints-windows-py314.txt` records the tested Windows
 environment (runtime and development packages); it is not a hash-verified lock file.

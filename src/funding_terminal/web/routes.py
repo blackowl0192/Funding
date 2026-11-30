@@ -329,6 +329,22 @@ def _text_ru(value: object) -> str:
         "Hedge mismatch is above configured tolerance.": (
             "Hedge mismatch выше настроенного допуска."
         ),
+        "Spot size reduced to match Futures lot size.": (
+            "Размер Spot уменьшен для согласования с шагом лота Futures."
+        ),
+        "Rounded Futures quantity exceeds executable order book depth.": (
+            "Округлённый размер Futures превышает доступную глубину стакана."
+        ),
+        "Actual executable Futures notional exceeds margin capacity.": (
+            "Для исполнимого размера Futures недостаточно доступной маржи."
+        ),
+        "Exact quantity pricing did not converge safely.": (
+            "Не удалось согласовать цены и точные размеры обеих ног."
+        ),
+        "Instrument quantity step is unavailable or invalid.": (
+            "Шаг количества инструмента отсутствует или некорректен."
+        ),
+        "Instrument minimum filter is invalid.": "Минимальный фильтр инструмента некорректен.",
         "Funding history is insufficient for a confident hold decision.": (
             "Истории funding недостаточно для уверенной оценки удержания."
         ),

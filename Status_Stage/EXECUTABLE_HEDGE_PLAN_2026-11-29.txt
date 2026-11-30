@@ -1,0 +1,59 @@
+Funding Terminal: step 8, executable hedge sizing
+Canonical project: D:\FUNDING\app. Baseline: 71308ff.
+Model: LONG Spot + SHORT USDT Perpetual, manual Tiger execution.
+
+[DONE] 8.0 Diagnose the refusal
+Prompt: Read only hedge sizing, its market estimators, direct consumers and tests.
+Reproduce excessive lot mismatch with a smaller feasible pair at the same caps.
+Distinguish rounding artifacts from genuinely infeasible depth/margin/minimums.
+Acceptance: deterministic before/after quantities, with no balance changes.
+
+[DONE] 8.1 Bounded reduction
+Prompt: Reuse the existing bounded solver. Reduce Spot to fit Futures lot size;
+never increase the mismatch tolerance, budget or leverage. Respect both minimum
+filters, independent wallets, BASE/QUOTE fees and available book depth.
+Keep an unresolved position critical; no fictitious FEASIBLE status.
+Acceptance: coarse Futures lots may produce a smaller valid hedge, while an
+impossible position stays UNAVAILABLE in the existing Economics consumer.
+
+[DONE] 8.2 Price the selected quantities
+Prompt: Reuse existing buy/sell estimators against the same fresh order books.
+Round Spot first, account for BASE fee, then price the chosen Futures quantity.
+Recheck actual margin and depth. Return internally consistent quantities, VWAP,
+notionals and basis to Economics. Bound all iterations and fail closed.
+Acceptance: multilevel books and rounded-up Futures lots cannot overstate fill.
+
+[DONE] 8.3 Validation
+Prompt: Add narrowly scoped pure/service regressions, check API request counts,
+then run one final pytest/ruff/mypy pass. Use existing restored verification DB.
+Run at most BTC and ADA route smoke; no universe discovery or full backfill.
+Do not install dependencies, delete records or submit orders.
+
+[DONE] 8.4 Evidence and handoff
+Prompt: Save the formulas, quantities, test results and actual live limitations.
+Clearly distinguish fixture assumptions from user-confirmed financial settings.
+No commit/push unless separately requested.
+
+[AWAITING USER] Four actual Spot/Futures balances and four final maker/taker
+fee schedules have been requested. Do not overwrite current settings or claim
+financial readiness without those inputs. Existing leverage/tolerance remain.
+
+Out of scope: collector recovery (a separate next item), auto-start, portfolio
+management, order submission, funding/basis/net-return formula changes and UI
+redesign. No migration is planned for transient sizing computations.
+
+Resumed 2026-11-30. Deterministic baseline: Spot 1004, Futures 1000 gives
+mismatch=0.003984063745 > 0.001; Spot/Futures 1000/1000 is feasible at the
+same caps. Existing buy/sell-by-base estimators are reused for final VWAP.
+Missing/non-finite/non-positive quantity steps and invalid minimum filters
+are blocked before analysis. Lower depth may only produce a genuinely fully
+fillable smaller pair. Existing mismatch/margin safety blocks remain in force.
+
+Verification: full pytest 376 passed; six later text-only localization checks
+passed separately. Ruff and mypy clean. Live BTC/ADA sizing FEASIBLE without
+changing caps, fees or mismatch tolerance; net economics remains negative.
+Financial settings SHA256 matched before/after. Schema remains 15.
+Report: EXECUTABLE_HEDGE_REPORT_2026-11-30.txt. Web reloaded from canonical
+project; /symbols responds 200. Collector intentionally remains stopped and
+/ready remains 503. Actual balances/final fees are still awaiting user input.
+No commit/push. Next separate technical item: collector recovery verification.

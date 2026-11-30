@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from funding_terminal.config import Settings
@@ -19,9 +19,15 @@ from funding_terminal.domain.hedge_sizing import (
     HedgeSizingResult,
     InstrumentFilterInput,
     calculate_max_feasible_hedge,
+    floor_to_step,
     spot_trade_quote_budget_for_cap,
 )
-from funding_terminal.domain.market import OrderBookAnalysis
+from funding_terminal.domain.market import (
+    OrderBookAnalysis,
+    calculate_entry_basis_rate,
+    estimate_buy_by_base_quantity,
+    estimate_sell_by_base_quantity,
+)
 from funding_terminal.domain.routes import (
     ExchangeCapitalAllocation,
     ExchangeInstrumentRecord,
@@ -57,7 +63,8 @@ class HedgeSizingService:
         capital_allocations: CapitalAllocationRepository,
         fee_schedules: FeeScheduleRepository,
         settings: Settings,
-        *, order_books: OrderBookService | None = None,
+        *,
+        order_books: OrderBookService | None = None,
     ) -> None:
         self._registry = registry
         self._routes = routes
@@ -98,6 +105,8 @@ class HedgeSizingService:
             deduction_asset,
         )
         last_computation: HedgeSizingComputation | None = None
+        candidate_spot_quantity: Decimal | None = None
+        solver_warnings: list[str] = []
         order_books = self._order_books or OrderBookService(
             self._registry, self._routes, stale_seconds=self._settings.market_data_stale_seconds
         )
@@ -107,7 +116,22 @@ class HedgeSizingService:
                 spot_budget=candidate_trade_budget,
                 limit=limit,
             )
-            result = calculate_max_feasible_hedge(
+            gross_quantity = (
+                candidate_spot_quantity
+                if candidate_spot_quantity is not None
+                else floor_to_step(
+                    analysis.spot_estimate.filled_base_quantity,
+                    context.spot_instrument.quantity_step_size,
+                )
+            )
+            if gross_quantity > 0:
+                net_quantity = (
+                    gross_quantity * (Decimal("1") - spot_fee_rate)
+                    if deduction_asset == FeeDeductionAsset.BASE
+                    else gross_quantity
+                )
+                analysis = _price_quantities(analysis, gross_quantity, net_quantity)
+            analysis, result = _executable_sizing(
                 HedgeSizingInput(
                     route_id=route_id,
                     spot_exchange=route.spot_exchange,
@@ -125,9 +149,29 @@ class HedgeSizingService:
                     leverage=selected_leverage,
                     max_hedge_mismatch_rate=self._settings.max_hedge_mismatch_rate,
                     execution_mode=execution_mode,
-                )
+                ),
+                analysis,
             )
+            if solver_warnings:
+                result = replace(result, warnings=result.warnings + tuple(solver_warnings))
             last_computation = HedgeSizingComputation(route, analysis, result)
+            suggested_quantity = result.suggested_spot_base_quantity
+            if (
+                suggested_quantity is not None
+                and result.status
+                in {
+                    HedgeSizingStatus.HEDGE_MISMATCH_TOO_HIGH,
+                    HedgeSizingStatus.LIMITED_BY_FUTURES_LIQUIDITY,
+                }
+                and 0 < suggested_quantity < gross_quantity
+            ):
+                reduced = estimate_buy_by_base_quantity(analysis.spot, suggested_quantity)
+                if reduced.fully_fillable and 0 < reduced.quote_used < candidate_trade_budget:
+                    candidate_trade_budget = reduced.quote_used
+                    candidate_spot_quantity = suggested_quantity
+                    if not solver_warnings:
+                        solver_warnings.append("Spot size reduced to match Futures lot size.")
+                    continue
             suggested = result.suggested_spot_trade_quote_budget
             if (
                 suggested is None
@@ -141,6 +185,7 @@ class HedgeSizingService:
             ):
                 return last_computation
             candidate_trade_budget = suggested
+            candidate_spot_quantity = None
         if last_computation is None:
             raise FundingTerminalError("Sizing solver did not produce a result.")
         return last_computation
@@ -160,6 +205,13 @@ class HedgeSizingService:
         futures_instrument = instruments.get(route.futures_instrument_id)
         if spot_instrument is None or futures_instrument is None:
             raise FundingTerminalError("Route instrument filters are unavailable.")
+        for instrument in (spot_instrument, futures_instrument):
+            step = instrument.quantity_step_size
+            if step is None or not step.is_finite() or step <= 0:
+                raise FundingTerminalError("Instrument quantity step is unavailable or invalid.")
+            for minimum in (instrument.minimum_quantity, instrument.minimum_notional):
+                if minimum is not None and (not minimum.is_finite() or minimum < 0):
+                    raise FundingTerminalError("Instrument minimum filter is invalid.")
         capital_rows = await self._capital_allocations.list_allocations()
         capital_by_exchange = {item.exchange: item for item in capital_rows if item.enabled}
         spot_capital = capital_by_exchange.get(route.spot_exchange)
@@ -184,6 +236,53 @@ class HedgeSizingService:
             futures_capital=futures_capital,
             spot_fee=spot_fee,
         )
+
+
+def _price_quantities(
+    analysis: OrderBookAnalysis,
+    spot_quantity: Decimal,
+    futures_quantity: Decimal,
+) -> OrderBookAnalysis:
+    spot = estimate_buy_by_base_quantity(analysis.spot, spot_quantity)
+    futures = estimate_sell_by_base_quantity(analysis.futures, futures_quantity)
+    return replace(
+        analysis,
+        spot_estimate=spot,
+        futures_estimate=futures,
+        executable_vwap_basis_rate=calculate_entry_basis_rate(
+            spot_entry_price=spot.vwap_price,
+            futures_entry_price=futures.vwap_price,
+        ),
+    )
+
+
+def _executable_sizing(
+    sizing_input: HedgeSizingInput,
+    analysis: OrderBookAnalysis,
+) -> tuple[OrderBookAnalysis, HedgeSizingResult]:
+    # A rounded-up short can consume another book level or exceed available depth.
+    for _ in range(MAX_SOLVER_ATTEMPTS):
+        result = calculate_max_feasible_hedge(sizing_input)
+        if result.status != HedgeSizingStatus.FEASIBLE:
+            return analysis, result
+        if analysis.futures_estimate.requested_base_quantity == result.futures_quantity:
+            return analysis, result
+        analysis = _price_quantities(
+            analysis,
+            result.gross_spot_base_quantity,
+            result.futures_quantity,
+        )
+        sizing_input = replace(
+            sizing_input,
+            spot_execution=analysis.spot_estimate,
+            futures_execution=analysis.futures_estimate,
+        )
+    return analysis, replace(
+        result,
+        status=HedgeSizingStatus.INVALID_MARKET_DATA,
+        fully_fillable=False,
+        warnings=result.warnings + ("Exact quantity pricing did not converge safely.",),
+    )
 
 
 def format_hedge_sizing_lines(computation: HedgeSizingComputation) -> list[str]:

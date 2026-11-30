@@ -1,0 +1,191 @@
+FUNDING ARBITRAGE TERMINAL: ПУНКТ 8, ИСПОЛНИМЫЙ РАЗМЕР HEDGE
+Дата: 30.11.2026, Europe/Chisinau. Основная папка: D:\FUNDING\app.
+Базовый commit: 71308ff. Работа начата 29.11 и продолжена 30.11 после прерывания.
+Модель: LONG Spot + SHORT USDT Perpetual, ручное исполнение через Tiger.
+
+1. РЕЗУЛЬТАТ
+Исправлено согласование количества обеих ног при крупном шаге Futures.
+Существующий bounded solver теперь может уменьшить Spot, а не только признать
+исходный размер HEDGE_MISMATCH_TOO_HIGH. Допуск mismatch НЕ повышался.
+После округления обе ноги переоцениваются по их фактическим quantities на тех же
+свежих стаканах. Final VWAP, notionals, маржа и basis относятся к одному размеру.
+При нехватке глубины/маржи, нарушении minimum filters либо несходимости расчёт
+не объявляется FEASIBLE. Economics сохраняет прежние critical sizing blocks.
+
+2. ПЕРВОПРИЧИНА И АРХИТЕКТУРА
+До изменения: Spot 1004 единицы, Futures step 10 -> Futures 1000 единиц.
+Mismatch = abs(1004-1000)/1004 = 0.003984063745 = 0.3984063745%.
+При лимите 0.001 = 0.1% sizing останавливался, хотя 1000/1000 укладывается
+в тот же бюджет и имеет нулевой mismatch. Случай воспроизведён до изменения.
+
+domain/hedge_sizing.py остаётся чистым расчётом. Он предлагает меньшую gross
+Spot quantity, но не выдаёт FEASIBLE до проверки новой позиции service-слоем.
+HedgeSizingResult получил optional suggested_spot_base_quantity; это временный
+результат, не новая таблица или сохранённая финансовая настройка.
+services/hedge_sizing_service.py управляет ограниченными итерациями и использует
+существующие estimate_buy_by_base_quantity / estimate_sell_by_base_quantity.
+Внешний цикл ограничен 5 попытками, внутреннее согласование цены Futures тоже 5.
+При несходимости: INVALID_MARKET_DATA, fully_fillable=False, понятный warning.
+OrderBookService и его cache/freshness механизм не переписывались.
+
+Порядок: доступный бюджет -> округление Spot -> BASE fee -> target hedge ->
+проверка Futures lots/margin -> переоценка выбранной Futures quantity -> повторная
+проверка маржи/глубины. При большом mismatch пробуется меньшая Spot quantity.
+Неизвестный/неположительный/неконечный quantity step либо некорректный minimum
+останавливает service до анализа. Фиктивные шаги и минимумы не подставляются.
+
+3. ФОРМУЛЫ И ГРАНИЦЫ
+floor_step(q,s) = floor(q/s)*s; s берётся из instrument metadata.
+При BASE fee: q_net = q_gross*(1-fee_rate), fee измеряется в base asset.
+При QUOTE fee: q_net=q_gross, Spot capital=Spot notional*(1+fee_rate), в USDT.
+Предложение меньшей пары:
+q_f_target = floor_step(q_net, futures_step);
+q_s_target = floor_step(q_f_target/net_factor, spot_step), где
+net_factor=(1-fee_rate) для BASE, иначе 1. Предложение должно уменьшать Spot
+и проходить mapped minimum quantity/notional; затем выполняется новый расчёт.
+Mismatch = abs(q_net-q_futures)/q_net [доля], прежний лимит 0.001 = 0.1%.
+VWAP = сумма(price_i*filled_qty_i)/сумма(filled_qty_i) [USDT/base].
+Notional = сумма исполненного quote по уровням [USDT], а не VWAP старого размера.
+Margin = actual Futures notional / leverage [USDT]; доступна только на Futures venue.
+Entry basis = Futures VWAP / Spot VWAP - 1 [доля].
+Used capital = Spot capital used + Futures margin [USDT], без Futures notional.
+Funding, basis PnL, fees, net-return и break-even formulas не менялись.
+Числа actual quote_used используются напрямую, чтобы не умножать округлённый
+VWAP обратно в notional и не получить ложное превышение границы из-за Decimal.
+
+4. ЧТО ИЗМЕНЕНО
+src/funding_terminal/domain/hedge_sizing.py
+src/funding_terminal/services/hedge_sizing_service.py
+src/funding_terminal/web/routes.py (только переводы новых диагностических строк)
+tests/test_strategy_economics_service.py
+README.md
+Созданы:
+tests/test_executable_hedge_sizing.py
+Status_Stage/EXECUTABLE_HEDGE_PLAN_2026-11-29.txt
+Status_Stage/EXECUTABLE_HEDGE_REPORT_2026-11-30.txt
+Новых CLI/routes/pages нет. Используются прежние size-route и economics.
+Макет UI не менялся. Новых migrations/таблиц/индексов нет; schema version=15.
+
+5. ПРОВЕРКИ
+Адресная цепочка sizing -> Economics -> ranking: 65 passed.
+Полный pytest, включая существующую восстановленную PostgreSQL verification DB:
+376 passed, 1 warning, 6.80s. Все PostgreSQL-тесты откатывали свои транзакции.
+После полного прогона добавлены только переводы новых сообщений и их проверки:
+6 passed отдельно за 0.70s; полный suite повторно не запускался.
+ruff check . --no-cache: All checks passed; текстовое дополнение проверено отдельно.
+mypy src: no issues found in 66 source files.
+git diff --check: чисто. Существующий warning: Starlette TestClient/httpx deprecation.
+Проверены: floor/ceil Futures, разные Spot/Futures grids, BASE/QUOTE fee,
+minimum constraints, margin capacity, многоуровневый VWAP, нехватка глубины при
+округлении вверх, partial budget только с полностью исполнимой меньшей парой,
+пустой стакан, NaN/Infinity/unknown steps, invalid minimum и лимит итераций.
+Critical Economics test не ослаблен: его minimum Spot=1000 USDT делает
+уменьшение невозможным; статус остаётся UNAVAILABLE. Отдельный тест подтверждает,
+что исправимая меньшая пара становится FEASIBLE и доходит до Economics.
+
+6. LIVE SMOKE: 30.11.2026, 08:40-08:41 UTC (10:40-10:41 CHISINAU)
+Только два маршрута: id=5 BTC Binance Spot -> Binance Perp;
+id=2 ADA Binance Spot -> Bybit Perp. Ордеров и приватных API не было.
+Funding обновлён отдельно для BTC Binance и ADA Bybit, days=2, по 1 странице.
+Каждый sync: success=1, failed=0, inserted=2, existing=2, statistics_updated=3,
+current_updated=1. Всего добавлено этим smoke 4 realized funding events.
+Discovery, полный backfill и полный ranking refresh не запускались.
+Стаканы: Binance=3 запроса, Bybit=1. Повторные попытки sizing не добавили запросов.
+
+В обоих расчётах requested Spot budget=2000 USDT, leverage=2x, TAKER/BASE fee.
+Сохранённый Spot limit ограничил available budget до 1000 USDT. Это НЕ пример
+фактического расходования 2000 USDT и не подтверждение реального баланса пользователя.
+Использовались текущие stored fees: Binance Spot=0.065%, Binance Perp=0.035%,
+Bybit Perp=0.075% за сторону. Пользователь не подтвердил их как конечные Tiger fees.
+
+BTC, capture=08:41:31.169269 UTC:
+Spot/Futures VWAP: 59501.63 / 59470.00 USDT за BTC.
+Spot step=0.00001 BTC, Futures step=0.001 BTC.
+Gross Spot=0.01601 BTC; BASE fee=0.0000104065 BTC;
+Net Spot=0.0159995935 BTC; Futures SHORT=0.016 BTC.
+Spot notional/capital=952.6210963 USDT; Futures notional=951.52 USDT.
+Margin=475.76 USDT; used capital=1428.3810963 USDT.
+Mismatch=0.000025406895494 [доля] = 0.0025406895494%, ниже допуска 0.1%.
+Entry basis=-0.000531582075986826 [доля] = -0.053158207599%.
+Sizing=FEASIBLE, fully_fillable=True; warning сообщает об уменьшении Spot.
+Base funding rate=0.000040849047619048 за выплату, source=Binance Futures.
+При 3 выплатах/день за 7 дней: events=21;
+Funding=951.52*0.000040849047619048*21=0.8162424016 USDT.
+Entry fees=0.952235712595 USDT, estimated exit fees столько же.
+При unchanged basis: basis PnL=0; net=0.8162424016-1.90447142519
+= -1.08822902359 USDT. Return on used capital=-0.076186182134%.
+Break-even=16.3325256691 дня при постоянной принятой ставке.
+Economics status=MARGINAL: существующий порог допускает небольшой отрицательный
+net result в этой категории. Это НЕ положительный доход и НЕ рекомендация входа.
+
+ADA, capture=08:41:32.730652 UTC:
+Spot/Futures VWAP: 0.1442 / 0.1439 USDT за ADA.
+Spot step=0.1 ADA, Futures step=1 ADA.
+Gross Spot=6934.8 ADA; BASE fee=4.50762 ADA; net Spot=6930.29238 ADA.
+Futures SHORT=6930 ADA; Spot capital=999.99816 USDT.
+Futures notional=997.227 USDT; margin=498.6135 USDT; used capital=1498.61166 USDT.
+Mismatch=0.0000421886962293 [доля] = 0.004218869623%, ниже допуска.
+Entry basis=-0.002080443828016644 [доля] = -0.208044382802%.
+Sizing=FEASIBLE, fully_fillable=True.
+Base funding rate=0.000009797142857143 за выплату, source=Bybit Futures.
+Funding 7d=997.227*0.000009797142857143*21=0.20516948298 USDT.
+Entry fees=1.397919054 USDT; estimated exit fees столько же.
+Unchanged basis PnL=0; net=0.20516948298-2.795838108=-2.59066862502 USDT.
+Return on used capital=-0.172871244377%; break-even=95.3887803963 дня.
+Economics status=NEGATIVE. Entry basis не признавался гарантированной прибылью.
+
+7. ДАННЫЕ И СОХРАННОСТЬ
+SHA256 содержимого trading_settings, exchange_fee_schedules и
+exchange_capital_allocations совпали до и после smoke. Они не изменялись.
+После smoke: symbols=1190; strategy_routes=1259; funding_events=357503;
+funding_current=834; funding_statistics=2502; route_opportunities=183.
+Это текущие абсолютные counts, не сравнение со старым отчётом: ранее collector
+работал независимо после предыдущего этапа. Собственные sync вставили 4 события.
+Metadata/история/старые cached opportunities не удалялись.
+Live sizing/Economics были transient расчётами: новый ranking cache не публиковался.
+Полный ranking нужно обновлять штатно; старые записи не объявлялись актуальными.
+История funding: realized /fapi/v1/fundingRate и /v5/market/funding/history.
+Входные стаканы: /api/v3/depth, /fapi/v1/depth, /v5/market/orderbook.
+Source of truth цены/глубины smoke - полученные уровни публичного стакана;
+source filters - текущая metadata DB. Повторная metadata discovery не делалась.
+
+8. ОГРАНИЧЕНИЯ И СЛЕДУЮЩИЙ ЭТАП
+FEASIBLE означает исполнимость модели на snapshot и известных mapped filters,
+а не резерв ликвидности или гарантированное принятие ордера биржей/Tiger.
+Solver ограничен попытками и не доказывает глобально максимальный размер для
+произвольных сеток quantity/fee. Не найденный безопасный размер остаётся blocked.
+Maximum order quantity, отдельные MARKET_LOT_SIZE, dynamic mark-price notional
+constraints, реальный liquidation engine и биржевые margin buffers этим пунктом
+не добавлялись. Minimum notional по-прежнему проверяется в модели по entry VWAP.
+Для реального исполнения эти ограничения и свежесть metadata нужно сверять.
+Формулы экономической оценки сохранили прежние assumptions: funding от входного
+Futures notional, exit fees от entry notional, будущая ставка не гарантирована.
+Spread/slippage уже находятся в entry VWAP и повторно не вычитаются.
+Тесты покрывают разные grids/depth; live проверены только BTC/ADA, не вся вселенная.
+Реальные четыре баланса и конечные maker/taker Tiger fees всё ещё ожидаются.
+Существующие fee review flags не являются новым подтверждением этих значений.
+Leverage и допуск риска не повышались. Новых ордеров/автоматического исполнения нет.
+
+Web: http://127.0.0.1:8000, canonical root D:\FUNDING\app.
+/symbols, rejected view, /routes, /funding, /settings и /live: HTTP 200.
+После перевода сообщений Web перезапущен и повторно проверен. При остановке
+graceful shutdown превысил таймаут; штатный runtime manager завершил дерево
+принадлежащего приложению процесса, затем Web успешно запустился заново.
+Старый collector PID file был признан stale и удалён; чужие процессы не трогались.
+Graceful-stop timeout нужно отдельно исследовать в пункте 9, не скрывать как успех.
+Collector не запускался этим этапом. /ready=503 (stopped_or_stale); в job state
+остались старые RUNNING/PARTIAL записи. Они не очищались для получения зелёного
+статуса. Автозапуск Windows не добавлялся. Следующий отдельный пункт 9:
+recovery collector, checkpoints, lock contention и проверка свежего покрытия.
+Перед финансовой эксплуатацией также нужны подтверждённые пользовательские
+балансы/fees и свежая проверка выбранного маршрута. Commit/push не выполнялись.
+
+Документация шагов/минимумов, проверенная при работе:
+https://developers.binance.com/docs/derivatives/usds-margined-futures/common-definition
+https://bybit-exchange.github.io/docs/v5/market/instrument
+
+9. GIT НА МОМЕНТ ЗАВЕРШЕНИЯ
+5 изменённых tracked файлов и 3 новых untracked файла; перечислены в разделе 4.
+git diff --stat: 5 files changed, 251 insertions(+), 25 deletions(-).
+Стандартный diff --stat не включает три новых файла до git add.
+git diff --check: без замечаний. Staged changes, commit и push отсутствуют.

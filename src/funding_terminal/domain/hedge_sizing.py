@@ -85,6 +85,7 @@ class HedgeSizingResult:
     capital_bottleneck: CapitalBottleneck
     warnings: tuple[str, ...]
     suggested_spot_trade_quote_budget: Decimal | None = None
+    suggested_spot_base_quantity: Decimal | None = None
 
 
 def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingResult:
@@ -110,7 +111,11 @@ def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingR
         sizing_input.spot_execution.filled_base_quantity,
         sizing_input.spot_filter.quantity_step_size,
     )
-    spot_notional = gross_base * spot_price
+    spot_notional = (
+        sizing_input.spot_execution.quote_used
+        if gross_base == sizing_input.spot_execution.filled_base_quantity
+        else gross_base * spot_price
+    )
     if not _passes_filter(gross_base, spot_notional, sizing_input.spot_filter):
         return _empty_result(
             sizing_input,
@@ -179,11 +184,7 @@ def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingR
     )
     if futures_quantity is None:
         target_margin = (net_base * futures_price) / Decimal(sizing_input.leverage)
-        ratio = (
-            futures_margin_available / target_margin
-            if target_margin > ZERO
-            else Decimal("0.5")
-        )
+        ratio = futures_margin_available / target_margin if target_margin > ZERO else Decimal("0.5")
         return _empty_result(
             sizing_input,
             HedgeSizingStatus.LIMITED_BY_FUTURES_MARGIN,
@@ -197,16 +198,55 @@ def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingR
             ),
         )
 
-    futures_notional = futures_quantity * futures_price
+    if (
+        not sizing_input.futures_execution.fully_fillable
+        and futures_quantity > sizing_input.futures_execution.filled_base_quantity
+    ):
+        return _empty_result(
+            sizing_input,
+            HedgeSizingStatus.LIMITED_BY_FUTURES_LIQUIDITY,
+            warnings=("Rounded Futures quantity exceeds executable order book depth.",),
+            suggested_spot_base_quantity=_smaller_spot_quantity(
+                sizing_input,
+                gross_base,
+                net_base,
+                spot_price,
+                futures_price,
+            ),
+        )
+
+    futures_notional = (
+        sizing_input.futures_execution.quote_used
+        if futures_quantity == sizing_input.futures_execution.filled_base_quantity
+        else futures_quantity * futures_price
+    )
     futures_margin_required = futures_notional / Decimal(sizing_input.leverage)
+    if futures_margin_required > futures_margin_available:
+        return _empty_result(
+            sizing_input,
+            HedgeSizingStatus.LIMITED_BY_FUTURES_MARGIN,
+            warnings=("Actual executable Futures notional exceeds margin capacity.",),
+            suggested_spot_trade_quote_budget=_reduced_budget(
+                sizing_input.spot_execution.quote_used,
+                futures_margin_available / futures_margin_required,
+            ),
+        )
     futures_margin_remaining = futures_margin_available - futures_margin_required
     delta_base = net_base - futures_quantity
     delta_notional = delta_base * spot_price
     hedge_ratio = futures_quantity / net_base if net_base > ZERO else None
     mismatch_rate = abs(delta_base) / net_base if net_base > ZERO else None
+    suggested_quantity = None
     if mismatch_rate is not None and mismatch_rate > sizing_input.max_hedge_mismatch_rate:
         status = HedgeSizingStatus.HEDGE_MISMATCH_TOO_HIGH
         warnings.append("Hedge mismatch is above configured tolerance.")
+        suggested_quantity = _smaller_spot_quantity(
+            sizing_input,
+            gross_base,
+            net_base,
+            spot_price,
+            futures_price,
+        )
 
     total_capital_used = capital_used_spot + futures_margin_required
     spot_free_capital = _free_spot_capital(sizing_input, capital_used_spot)
@@ -262,6 +302,7 @@ def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingR
         status=status,
         capital_bottleneck=capital_bottleneck,
         warnings=tuple(warnings),
+        suggested_spot_base_quantity=suggested_quantity,
     )
 
 
@@ -324,9 +365,41 @@ def _passes_filter(
         return False
     if filters.minimum_quantity is not None and quantity < filters.minimum_quantity:
         return False
-    return not (
-        filters.minimum_notional is not None and notional < filters.minimum_notional
+    return not (filters.minimum_notional is not None and notional < filters.minimum_notional)
+
+
+def _smaller_spot_quantity(
+    sizing_input: HedgeSizingInput,
+    gross_base: Decimal,
+    net_base: Decimal,
+    spot_price: Decimal,
+    futures_price: Decimal,
+) -> Decimal | None:
+    futures_target = floor_to_step(net_base, sizing_input.futures_filter.quantity_step_size)
+    if not _passes_filter(
+        futures_target,
+        futures_target * futures_price,
+        sizing_input.futures_filter,
+    ):
+        return None
+    net_factor = (
+        ONE - sizing_input.spot_fee_rate
+        if sizing_input.fee_deduction_asset == FeeDeductionAsset.BASE
+        else ONE
     )
+    if net_factor <= ZERO:
+        return None
+    gross_target = floor_to_step(
+        futures_target / net_factor,
+        sizing_input.spot_filter.quantity_step_size,
+    )
+    if gross_target >= gross_base or not _passes_filter(
+        gross_target,
+        gross_target * spot_price,
+        sizing_input.spot_filter,
+    ):
+        return None
+    return gross_target
 
 
 def _quote_fee_trade_budget(
@@ -414,6 +487,7 @@ def _empty_result(
     net_spot_base_quantity: Decimal = ZERO,
     warnings: tuple[str, ...] = (),
     suggested_spot_trade_quote_budget: Decimal | None = None,
+    suggested_spot_base_quantity: Decimal | None = None,
 ) -> HedgeSizingResult:
     return HedgeSizingResult(
         route_id=sizing_input.route_id,
@@ -453,4 +527,5 @@ def _empty_result(
         capital_bottleneck=_capital_bottleneck_for_status(status),
         warnings=warnings,
         suggested_spot_trade_quote_budget=suggested_spot_trade_quote_budget,
+        suggested_spot_base_quantity=suggested_spot_base_quantity,
     )
