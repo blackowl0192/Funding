@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     collector_history_seconds: int = Field(default=30, ge=5)
     collector_candidates_seconds: int = Field(default=300, ge=30)
     collector_ranking_seconds: int = Field(default=120, ge=30)
+    simple_trading_mode: bool = True
     binance_request_interval_seconds: float = Field(default=1.0, ge=1.0)
     bybit_request_interval_seconds: float = Field(default=0.5, ge=0.5)
     max_hedge_mismatch_rate: Decimal = Field(default=Decimal("0.001"), ge=0)

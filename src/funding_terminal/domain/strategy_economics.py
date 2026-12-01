@@ -12,6 +12,12 @@ STANDARD_HOLDING_DAYS = (Decimal("1"), Decimal("3"), Decimal("7"), Decimal("14")
 
 
 @dataclass(frozen=True, slots=True)
+class ExitPrices:
+    spot: Decimal
+    futures: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class StrategyEconomicsInput:
     route_id: int
     spot_entry_price: Decimal
@@ -36,6 +42,8 @@ class StrategyEconomicsInput:
     marginal_net_return_rate: Decimal
     unavailable_reason: str | None = None
     warnings: tuple[str, ...] = ()
+    spot_exit_quantity: Decimal | None = None
+    spot_scenario_price: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +74,9 @@ class ScenarioEconomicsResult:
     break_even_days: Decimal | None
     status: EconomicsStatus
     assumptions: tuple[str, ...]
+    spot_pnl: Decimal = ZERO
+    futures_pnl: Decimal = ZERO
+    exit_prices: ExitPrices | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,12 +156,27 @@ def calculate_scenario(
     funding_scenario: FundingScenario,
     basis_scenario: BasisScenario,
     exit_spot_move_rate: Decimal = ZERO,
+    exit_prices: ExitPrices | None = None,
+    funding_rate_total: Decimal | None = None,
+    expected_events_override: Decimal | None = None,
+    daily_income_override: Decimal | None = None,
+    spot_exit_fee_notional: Decimal | None = None,
 ) -> ScenarioEconomicsResult:
     funding_rate = _funding_rate(economics_input, funding_scenario)
-    expected_events = holding_days * economics_input.events_per_day
-    funding_rate_total = funding_rate * expected_events
+    expected_events = (
+        holding_days * economics_input.events_per_day
+        if expected_events_override is None
+        else expected_events_override
+    )
+    if funding_rate_total is None:
+        funding_rate_total = funding_rate * expected_events
     funding_income = economics_input.futures_notional * funding_rate_total
     exit_basis = _exit_basis(economics_input, basis_scenario)
+    prices = exit_prices or scenario_exit_prices(
+        economics_input.spot_scenario_price or economics_input.spot_entry_price,
+        exit_basis,
+        exit_spot_move_rate,
+    )
     basis_pnl = calculate_basis_pnl(
         spot_entry_price=economics_input.spot_entry_price,
         futures_entry_price=economics_input.futures_entry_price,
@@ -158,17 +184,45 @@ def calculate_scenario(
         futures_quantity=economics_input.futures_quantity,
         exit_basis_rate=exit_basis,
         exit_spot_move_rate=exit_spot_move_rate,
+        exit_prices=prices,
     )
-    spot_exit_fee = economics_input.spot_notional * economics_input.spot_exit_fee_rate
-    futures_exit_fee = economics_input.futures_notional * economics_input.futures_exit_fee_rate
+    spot_pnl, futures_pnl = calculate_leg_pnl(
+        economics_input.spot_entry_price,
+        economics_input.futures_entry_price,
+        economics_input.spot_quantity,
+        economics_input.futures_quantity,
+        prices,
+    )
+    scenario_exit_fees = exit_prices is not None or economics_input.spot_exit_quantity is not None
+    spot_exit_notional = (
+        (
+            economics_input.spot_exit_quantity
+            if economics_input.spot_exit_quantity is not None
+            else economics_input.spot_quantity
+        )
+        * prices.spot
+        if scenario_exit_fees
+        else economics_input.spot_notional
+    )
+    if spot_exit_fee_notional is not None:
+        spot_exit_notional = spot_exit_fee_notional
+    future_exit_notional = (
+        economics_input.futures_quantity * prices.futures
+        if scenario_exit_fees
+        else economics_input.futures_notional
+    )
+    spot_exit_fee = spot_exit_notional * economics_input.spot_exit_fee_rate
+    futures_exit_fee = future_exit_notional * economics_input.futures_exit_fee_rate
     entry_fees = economics_input.spot_entry_fee + economics_input.futures_entry_fee
     exit_fees = spot_exit_fee + futures_exit_fee
     total_fees = entry_fees + exit_fees
     net_result = funding_income + basis_pnl - total_fees
     daily_funding_income = (
-        economics_input.futures_notional * funding_rate * economics_input.events_per_day
+        daily_income_override
+        if daily_income_override is not None
+        else (economics_input.futures_notional * funding_rate * economics_input.events_per_day)
     )
-    break_even = total_fees / daily_funding_income if daily_funding_income > ZERO else None
+    break_even = funding_break_even_days(total_fees, daily_funding_income)
     return ScenarioEconomicsResult(
         holding_days=holding_days,
         funding_scenario=funding_scenario,
@@ -197,9 +251,16 @@ def calculate_scenario(
         status=_status(net_result, economics_input),
         assumptions=(
             "Funding uses entry futures notional as planning approximation.",
-            "Exit fees use entry notional because exact exit prices are unknown.",
+            (
+                "Exit fees use scenario exit prices and sellable quantity."
+                if scenario_exit_fees
+                else "Exit fees use entry notional because exact exit prices are unknown."
+            ),
             "Entry VWAP already includes spread and slippage; slippage is not subtracted again.",
         ),
+        spot_pnl=spot_pnl,
+        futures_pnl=futures_pnl,
+        exit_prices=prices,
     )
 
 
@@ -211,12 +272,47 @@ def calculate_basis_pnl(
     futures_quantity: Decimal,
     exit_basis_rate: Decimal,
     exit_spot_move_rate: Decimal = ZERO,
+    exit_prices: ExitPrices | None = None,
 ) -> Decimal:
-    exit_spot_price = spot_entry_price * (ONE + exit_spot_move_rate)
-    exit_futures_price = exit_spot_price * (ONE + exit_basis_rate)
-    spot_pnl = spot_quantity * (exit_spot_price - spot_entry_price)
-    futures_pnl = futures_quantity * (futures_entry_price - exit_futures_price)
+    prices = exit_prices or scenario_exit_prices(
+        spot_entry_price,
+        exit_basis_rate,
+        exit_spot_move_rate,
+    )
+    spot_pnl, futures_pnl = calculate_leg_pnl(
+        spot_entry_price,
+        futures_entry_price,
+        spot_quantity,
+        futures_quantity,
+        prices,
+    )
     return spot_pnl + futures_pnl
+
+
+def scenario_exit_prices(
+    spot_entry_price: Decimal,
+    exit_basis_rate: Decimal,
+    exit_spot_move_rate: Decimal = ZERO,
+) -> ExitPrices:
+    spot = spot_entry_price * (ONE + exit_spot_move_rate)
+    return ExitPrices(spot, spot * (ONE + exit_basis_rate))
+
+
+def calculate_leg_pnl(
+    spot_entry_price: Decimal,
+    futures_entry_price: Decimal,
+    spot_quantity: Decimal,
+    futures_quantity: Decimal,
+    exit_prices: ExitPrices,
+) -> tuple[Decimal, Decimal]:
+    return (
+        spot_quantity * (exit_prices.spot - spot_entry_price),
+        futures_quantity * (futures_entry_price - exit_prices.futures),
+    )
+
+
+def funding_break_even_days(cost: Decimal, daily_income: Decimal) -> Decimal | None:
+    return cost / daily_income if daily_income > ZERO else None
 
 
 def _funding_rate(
@@ -300,4 +396,7 @@ def _unavailable(
         break_even_days=result.break_even_days,
         status=EconomicsStatus.UNAVAILABLE,
         assumptions=(*result.assumptions, warning),
+        spot_pnl=result.spot_pnl,
+        futures_pnl=result.futures_pnl,
+        exit_prices=result.exit_prices,
     )

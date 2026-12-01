@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 import asyncpg
@@ -852,6 +853,7 @@ def _exchange_from_row(row: Mapping[str, object]) -> ExchangeRecord:
 
 
 def _instrument_from_row(row: Mapping[str, object]) -> ExchangeInstrumentRecord:
+    metadata_time = row.get("metadata_updated_at")
     return ExchangeInstrumentRecord(
         id=_int(row["id"]),
         exchange=Exchange(str(row["exchange_code"])),
@@ -868,6 +870,7 @@ def _instrument_from_row(row: Mapping[str, object]) -> ExchangeInstrumentRecord:
         quantity_step_size=_decimal_or_none(row["quantity_step_size"]),
         minimum_quantity=_decimal_or_none(row["minimum_quantity"]),
         minimum_notional=_decimal_or_none(row["minimum_notional"]),
+        metadata_updated_at=metadata_time if isinstance(metadata_time, datetime) else None,
     )
 
 

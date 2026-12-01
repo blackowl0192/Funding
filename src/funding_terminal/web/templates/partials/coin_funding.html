@@ -1,0 +1,18 @@
+<section id="coin-funding" class="flat-section" aria-labelledby="coin-information">
+  <h2 id="coin-information">Фандинг</h2>
+  <dl class="key-values">
+    <div><dt>Источник Futures</dt><dd>{{ selected_futures.value|title if selected_futures else '-' }} · {{ funding.futures_symbol if funding else '-' }}</dd></div>
+    <div><dt>Текущая ставка за выплату, прогноз</dt><dd class="mono {% if funding_current_good %}{% if funding.current.last_funding_rate > 0 %}positive{% elif funding.current.last_funding_rate < 0 %}negative{% endif %}{% else %}muted{% endif %}">{{ funding.current.last_funding_rate|rate if funding_current_good else '-' }}</dd></div>
+    <div><dt>Интервал выплат</dt><dd>{{ funding.current.funding_interval_hours|hours if funding_current_good else '-' }}</dd></div>
+    <div><dt>Следующая выплата, UTC</dt><dd class="mono small-value">{{ funding.current.next_funding_time|utc if funding_current_good else '-' }}</dd></div>
+    {% for days in [7, 14, 30] %}<div><dt>Средний суточный FR {{ days }}д, реализованный</dt><dd class="mono">{{ funding.history.window(days).mean_daily|rate if funding else '-' }}</dd></div>{% endfor %}
+    <div><dt>Положительных дней, 14д</dt><dd>{{ funding.history.window(14).positive_day_ratio|ratio if funding else '-' }} · {{ funding.history.window(14).quality.value|status_ru if funding else '-' }}</dd></div>
+  </dl>
+  {% if not funding_current_good %}<p class="state-note">{{ funding_current_quality.value|status_ru }}. Сохранено: {{ funding.current.updated_at|utc if funding and funding.current else '-' }}. Доход не рассчитан.</p>{% endif %}
+  <details class="simple-disclosure"><summary>Последние реализованные выплаты</summary>
+    <div class="table-wrap"><table class="history-preview"><thead><tr><th>Дата, UTC</th><th>Ставка за выплату</th><th>Биржа</th></tr></thead><tbody>
+    {% for event in events %}<tr><td>{{ event.funding_time|utc }}</td><td class="mono {% if event.funding_rate > 0 %}positive{% elif event.funding_rate < 0 %}negative{% endif %}">{{ event.funding_rate|rate }}</td><td>{{ selected_futures.value|title }}</td></tr>
+    {% else %}<tr><td colspan="3" class="empty-state">Сохранённых выплат нет</td></tr>{% endfor %}
+    </tbody></table></div>
+  </details>
+</section>

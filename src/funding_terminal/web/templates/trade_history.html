@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}История сделок | Funding Arbitrage Terminal{% endblock %}
+{% block content %}
+<div class="simple-view">
+  <header class="page-header"><h1>История сделок</h1></header>
+  <div class="table-wrap" tabindex="0" aria-label="История завершённых сделок">
+    <table class="trades-table"><thead><tr>
+      {% for name in ['Монета', 'Spot биржа', 'Futures биржа', 'Бюджет, USDT', 'Открыта', 'Закрыта', 'Продолжительность', 'Полученный фандинг', 'Общие комиссии', 'Чистая прибыль', 'Доходность', 'Причина закрытия'] %}<th scope="col">{{ name }}</th>{% endfor %}
+    </tr></thead><tbody><tr><td colspan="12" class="empty-state"><strong>История пока пуста</strong><p>Регистрация завершённых сделок ещё не подключена.</p></td></tr></tbody></table>
+  </div>
+</div>
+{% endblock %}

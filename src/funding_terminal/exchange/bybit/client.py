@@ -8,8 +8,10 @@ from typing import Any, cast
 import httpx
 
 from funding_terminal.config import Settings
+from funding_terminal.domain.enums import Exchange
 from funding_terminal.exchange.base.errors import ExchangeAPIError
 from funding_terminal.exchange.request_budget import PublicApiBudget, retry_delay
+from funding_terminal.exchange.request_metrics import record_public_request
 
 logger = logging.getLogger(__name__)
 type QueryParams = Mapping[str, str | int | float | bool | None]
@@ -168,6 +170,7 @@ class BybitPublicClient:
             self._client = httpx.AsyncClient(
                 timeout=httpx.Timeout(self._settings.bybit_http_timeout_seconds)
             )
+        record_public_request(Exchange.BYBIT, url)
         return await self._client.get(url, params=params)
 
 

@@ -1,0 +1,47 @@
+Stage 6.1: Simple Trading MVP, presentation only
+Canonical project D:\FUNDING\app. Baseline 3699663.
+Do not start Stage 6.2. No commit/push without a separate request.
+
+[DONE] 6.1.0 Inspect contracts
+Prompt: Read project instructions, current reports, web routes/templates/assets
+and their direct repository/service interfaces. Reuse models; no DB or math
+changes. Existing score is not a daily stability ranking.
+
+[DONE] 6.1.1 Navigation and saved-data coins
+Prompt: Make Coins the root page. Preserve analytics URLs and expose Dashboard
+at /dashboard. Four primary links plus collapsed Advanced Analytics. Read saved
+candidate/current/14d data in batches; no exchange calls during page loading.
+Missing daily aggregates stay unavailable; realized streak is labelled in events.
+Wire refresh to existing current-only funding sync, not discovery/history/books.
+
+[DONE] 6.1.2 Selected coin and future trade screens
+Prompt: Reuse saved routes, current/history and fee schedules. Keep total budget
+and reserve inactive; link separately to the existing Spot-budget calculator.
+This boundary was explicitly confirmed by the user. No new calculator, records,
+position registration or monitor. Active trade/history have honest empty states.
+
+[DONE] 6.1.3 Settings presentation
+Prompt: Group the existing form into six collapsible sections. Keep input names,
+validation, defaults, POST handler and atomic persistence unchanged. Open primary
+financial sections; collapse advanced analytics. Handle invalid hidden inputs.
+
+[DONE] 6.1.4 Verification
+Prompt: Target tests for navigation, empty/partial/stale data, zero exchange calls
+on GET, current-only refresh and legacy settings/routes. Then full pytest, ruff,
+mypy and diff check once. Verify desktop/mobile screenshots, JS errors and loading
+states without installing dependencies. Compare schema and financial fingerprints.
+Check existing collector without changing its code or schedule; report old faults.
+
+[DONE] 6.1.5 Handoff
+Prompt: Write STAGE_6_1_FINAL_REPORT.md with exact implementation/limitations,
+test evidence and Stage 6.2 recommendations. Stop after Stage 6.1.
+
+Evidence: 401 pytest cases passed; ruff clean; mypy 67 source files clean.
+Chrome headless screenshots: 1440x960 and 390x844, no document overflow or JS
+exceptions. Real current-only refresh showed loading/disabled state, succeeded
+and displayed 30 real coins. Real ALCH click reached its Bybit funding route.
+Collector restarted by existing runtime command only; /ready=200, fresh heartbeat.
+Schema and financial fingerprints matched; settings handler AST unchanged.
+Handoff: STAGE_6_1_FINAL_REPORT.md. Temporary headless browser closed; canonical
+Web and the existing collector remain running. Stage 6.2 was not started.
+No commit or push performed.

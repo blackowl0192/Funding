@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
+from time import perf_counter
 
 from funding_terminal.config import Settings
 from funding_terminal.domain.enums import (
@@ -16,13 +17,19 @@ from funding_terminal.domain.enums import (
 )
 from funding_terminal.domain.errors import FundingTerminalError
 from funding_terminal.domain.funding import DataQuality, FundingTableRow, funding_inputs_quality
-from funding_terminal.domain.hedge_sizing import HedgeSizingResult
+from funding_terminal.domain.hedge_sizing import HedgeSizingResult, spot_entry_fee_value
 from funding_terminal.domain.market import order_book_is_fresh
 from funding_terminal.domain.routes import FeeSchedule, StrategyRoute
 from funding_terminal.domain.strategy_economics import (
     StrategyEconomicsInput,
     StrategyEconomicsResult,
     calculate_strategy_economics,
+)
+from funding_terminal.domain.trade_calculator import TradeCalculation
+from funding_terminal.domain.trade_economics import (
+    TradeEconomicsParameters,
+    TradeEconomicsResult,
+    calculate_trade_economics,
 )
 from funding_terminal.exchange.registry import ExchangeAdapterRegistry
 from funding_terminal.repositories.exchange_repository import (
@@ -66,6 +73,23 @@ class StrategyEconomicsComputation:
 
 
 class StrategyEconomicsService:
+    @staticmethod
+    def calculate_prepared_trade(
+        opening: TradeCalculation,
+        parameters: TradeEconomicsParameters,
+        *,
+        current_stale_seconds: int,
+        marginal_net_return_rate: Decimal = Decimal("0.001"),
+    ) -> TradeEconomicsResult:
+        started = perf_counter()
+        result = calculate_trade_economics(
+            opening,
+            parameters,
+            current_stale_seconds=current_stale_seconds,
+            marginal_net_return_rate=marginal_net_return_rate,
+        )
+        return replace(result, duration_seconds=Decimal(str(perf_counter() - started)))
+
     def __init__(
         self,
         registry: ExchangeAdapterRegistry,
@@ -216,11 +240,17 @@ class StrategyEconomicsService:
                 self._settings.marginal_net_return_rate,
                 _sizing_unavailable_reason(sizing_result.status),
             )
-        if not all(order_book_is_fresh(book, stale_seconds=self._settings.market_data_stale_seconds)
-                   for book in (analysis.spot, analysis.futures)):
+        if not all(
+            order_book_is_fresh(book, stale_seconds=self._settings.market_data_stale_seconds)
+            for book in (analysis.spot, analysis.futures)
+        ):
             return _unavailable_input(
-                route, spot_entry_price, futures_entry_price, entry_basis,
-                adverse_basis_change_rate, self._settings.marginal_net_return_rate,
+                route,
+                spot_entry_price,
+                futures_entry_price,
+                entry_basis,
+                adverse_basis_change_rate,
+                self._settings.marginal_net_return_rate,
                 "Order book is stale or its timestamp is invalid.",
             )
         statistics = funding.statistics_14d if funding else None
@@ -231,7 +261,8 @@ class StrategyEconomicsService:
             events_per_day = Decimal("0")
         else:
             data_quality = funding_inputs_quality(
-                statistics, funding.current if funding else None,
+                statistics,
+                funding.current if funding else None,
                 current_stale_seconds=self._settings.current_funding_stale_seconds,
             )
             mean_rate = statistics.mean_rate
@@ -405,9 +436,7 @@ def _spot_entry_fee_usdt(
     spot_entry_price: Decimal,
     sizing_result: HedgeSizingResult,
 ) -> Decimal:
-    if sizing_result.spot_fee_asset == FeeDeductionAsset.BASE:
-        return spot_fee * spot_entry_price
-    return spot_fee
+    return spot_entry_fee_value(spot_fee, spot_entry_price, sizing_result.spot_fee_asset)
 
 
 def _fee_schedule(

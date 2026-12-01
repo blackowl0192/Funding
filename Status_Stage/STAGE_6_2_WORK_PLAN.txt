@@ -1,0 +1,40 @@
+Stage 6.2 - Stable Funding Scanner
+Repository: D:\FUNDING\app. No commit/push. Stop before Stage 6.3.
+
+Decisions
+- Preserve uncommitted Stage 6.1 work.
+- Realized funding_events are the historical source of truth, separately per instrument.
+- Completed calendar days use UTC; today and rolling 24h are separate.
+- Confirmed by user: ambiguous interval-change/missing-payment windows are PARTIAL,
+  preserve observed sums, exclude from the current TOP.
+- Defaults are hypotheses, not optimized or guaranteed returns.
+- Filters live in URL, not trading_settings. No schema/index changes.
+- Analysis period selects the threshold window (7/14/30); at least 14 complete
+  days and positive 7d/14d means remain required. Default ordering is always 14d.
+
+1. DONE: exact history calculations and targeted tests.
+   Execution prompt: Implement pure Decimal sums, complete UTC-day aggregates,
+   coverage checks, timestamp-based streaks, transparent filters and deterministic
+   per-venue/unique-asset selection. Test all ten required mathematical scenarios.
+2. DONE: batch saved-data repository/service and cache.
+   Execution prompt: Read canonical active Spot/USDT perpetual metadata, current
+   snapshots and realized history without Candidate Score, N+1 or exchange calls.
+   Reuse existing indexes; cache history per instrument by max ID/count and UTC day;
+   reevaluate freshness every request. Never invent IDs or missing values.
+3. DONE: durable incremental refresh and minimal collector orchestration.
+   Execution prompt: Reuse collector_jobs, advisory locks, existing current/history
+   sync, checkpoints and API budgets. Queue asynchronously, resume after restart,
+   isolate provider errors. Disable only automatic ranking in simple mode and
+   adapt readiness; retain manual ranking and other collector jobs.
+4. DONE: scanner UI and per-venue coin metrics.
+   Execution prompt: Keep Stage 6.1 navigation and inactive total-budget calculator.
+   Add the required compact table, validated collapsible URL filters, sorting,
+   refresh progress and rejection diagnostics. No books/economics on GET.
+5. DONE: final project validation and controlled live-data reconciliation.
+   Execution prompt: Run pytest, ruff check ., mypy src, git diff --check. Verify
+   five saved live histories independently, UI, refresh/restart/readiness, API
+   request counts, timing, deduplication and unchanged schema/financial settings.
+6. DONE: final report and stop. Stage 6.3 not started; no commit/push.
+   Execution prompt: Record factual results, TOP/rejections, assumptions, files,
+   formulas and limitations in Status_Stage/STAGE_6_2_FINAL_REPORT.md. Clearly
+   distinguish tested/live evidence and failures. Do not start 6.3 or commit/push.

@@ -1,0 +1,85 @@
+{% set labels = {'CURRENT': 'Текущая ставка', 'HISTORICAL': 'История 14д', 'CONSERVATIVE': 'Консервативный'} %}
+<section class="economics-section" aria-labelledby="trade-economics-title" data-trade-economics>
+  <h2 id="trade-economics-title">Экономика сделки</h2>
+  <p class="state-note">{{ economics.evaluated_at|utc_seconds }} UTC · источник {{ result.route.futures_exchange.value|title }} Futures, ID {{ result.parameters.futures_instrument_id }}</p>
+  <ul class="economics-assessments">{% for status in economics.assessments %}<li>{{ status }}</li>{% endfor %}</ul>
+  {% if economics.costs %}
+  {% set costs = economics.costs %}
+  <h3 class="calculator-subheading">Расходы</h3>
+  <dl class="key-values budget-values">
+    <div><dt>Покупка Spot, комиссия</dt><dd class="mono">{{ costs.spot_entry_fee|econ_money }}</dd></div>
+    <div><dt>Открытие SHORT, комиссия</dt><dd class="mono">{{ costs.futures_entry_fee|econ_money }}</dd></div>
+    <div><dt>Продажа Spot, оценка комиссии</dt><dd class="mono">{{ costs.spot_exit_fee|econ_money }}</dd></div>
+    <div><dt>Закрытие SHORT, оценка комиссии</dt><dd class="mono">{{ costs.futures_exit_fee|econ_money }}</dd></div>
+    <div><dt>Все четыре комиссии</dt><dd class="mono" data-total-fees>{{ costs.total_fees|econ_money }}</dd></div>
+    <div><dt>Расход исполнения по текущим книгам</dt><dd class="mono">{{ economics.immediate_exit.execution_drag|econ_money if economics.immediate_exit else '-' }}</dd></div>
+    <div><dt>Немедленный выход, результат без funding</dt><dd class="mono {% if economics.immediate_exit and economics.immediate_exit.result and economics.immediate_exit.result.net_result < 0 %}negative{% endif %}">{{ economics.immediate_exit.result.net_result|econ_money if economics.immediate_exit and economics.immediate_exit.result else '-' }}</dd></div>
+    <div><dt>Все комиссии при немедленном выходе</dt><dd class="mono">{{ economics.immediate_exit.result.total_fees|econ_money if economics.immediate_exit and economics.immediate_exit.result else '-' }}</dd></div>
+  </dl>
+  <p class="state-note">Будущие exit fees оценены при неизменном процентном базисе и указанном сценарии Spot-цены. Комиссия покупки в монетах показана в USDT по входной цене и учтена один раз. Bybit Order Cost hold и резерв не являются комиссиями. Немедленный выход оценивается по сегодняшним bids Spot / asks Futures, не по известным будущим ценам.</p>
+  {% if economics.immediate_exit %}<details class="simple-disclosure"><summary>Объём выхода и оставшийся актив</summary>
+    <dl class="key-values">
+      <div><dt>Продать Spot, с округлением вниз</dt><dd class="mono">{{ economics.immediate_exit.spot_sell_quantity|exact }} {{ result.asset }}</dd></div>
+      <div><dt>Остаток dust, не продан</dt><dd class="mono">{{ economics.immediate_exit.spot_dust_quantity|exact }} {{ result.asset }}</dd></div>
+      <div><dt>Spot sell / Futures buy VWAP</dt><dd class="mono">{{ economics.immediate_exit.spot_sell_vwap|exact }} / {{ economics.immediate_exit.futures_buy_vwap|exact }}</dd></div>
+      <div><dt>Оценка dust по текущему Bid, USDT/монету</dt><dd class="mono">{{ economics.immediate_exit.dust_mark_price|exact }}</dd></div>
+    </dl>
+    <p class="state-note">Чистый результат включает оценку непроданного dust как актива. Это не полностью реализованный денежный PnL. Комиссия продажи начислена только на продаваемый объём.</p>
+  </details>{% endif %}
+  <h3 class="calculator-subheading">Окупаемость комиссий</h3>
+  <div class="funding-projections">
+    {% for item in economics.funding %}{% set p = item.projection %}
+    <article class="funding-projection {% if p.kind == 'HISTORICAL' %}primary-projection{% endif %}" data-funding-projection="{{ p.kind }}">
+      <h4>{{ labels[p.kind] }}{% if p.kind == 'HISTORICAL' %}<span class="row-note">Основной сценарий</span>{% endif %}</h4>
+      {% if p.available %}
+      <dl class="projection-values">
+        <div><dt>Суточный FR</dt><dd class="mono">{{ p.daily_rate|rate }}</dd></div>
+        <div><dt>FR за выплату{% if p.kind != 'CURRENT' %}, эквивалент{% endif %}</dt><dd class="mono">{{ p.rate_per_payment|rate }}</dd></div>
+        <div><dt>Доход за выплату</dt><dd class="mono">{{ item.income_per_payment|econ_money }}</dd></div>
+        <div><dt>Доход за сутки</dt><dd class="mono">{{ item.daily_income|econ_money }}</dd></div>
+        <div><dt>Выплат до покрытия комиссий</dt><dd class="mono">{{ item.fee_payback.payments if item.fee_payback.payments is not none else '-' }}</dd></div>
+        <div><dt>Непрерывный срок</dt><dd>{% if item.fee_payback.continuous_days is not none %}{{ item.fee_payback.continuous_days|econ_days }} д{% else %}Не окупаются{% endif %}</dd></div>
+        <div><dt>Предполагаемый момент, UTC</dt><dd class="small-value">{{ item.fee_payback.at|utc_seconds }}</dd></div>
+        <div><dt>Комиссии + исполнение сегодня, дней</dt><dd>{{ item.execution_payback.continuous_days|econ_days if item.execution_payback and item.execution_payback.continuous_days is not none else '-' }}</dd></div>
+      </dl>
+      {% if item.daily_income <= 0 %}<p class="state-note negative">При этих условиях комиссии не окупаются.</p>{% endif %}
+      {% else %}<p class="state-note">{{ p.reason }}</p>{% endif %}
+    </article>{% endfor %}
+  </div>
+  <p class="state-note">Funding считается от входного Futures notional, не от margin. Текущая ставка и расписание условно сохраняются. Выплаты и даты по историческому/консервативному сценарию — эквивалентные прогнозы по актуальному интервалу, не реальные будущие начисления. Обе ноги должны быть открыты до первой выплаты. Дата окупаемости учитывает время до неё.</p>
+  {% if economics.required %}{% set required = economics.required %}
+  <details class="simple-disclosure"><summary>Минимальный funding для срока {{ required.days|decimal }} д</summary>
+    <dl class="key-values">
+      <div><dt>Для комиссий, за сутки</dt><dd class="mono">{{ required.daily_fee_rate|rate }}</dd></div>
+      <div><dt>За равномерную эквивалентную выплату</dt><dd class="mono">{{ required.equivalent_payment_fee_rate|rate }}</dd></div>
+      <div><dt>Выплат по известному расписанию</dt><dd>{{ required.scheduled_payments if required.scheduled_payments is not none else '-' }}</dd></div>
+      <div><dt>За выплату известного расписания</dt><dd class="mono">{{ required.scheduled_payment_fee_rate|rate }}</dd></div>
+      <div><dt>Для комиссий и исполнения сегодня, за сутки</dt><dd class="mono">{{ required.daily_execution_rate|rate }}</dd></div>
+      <div><dt>С исполнением, за выплату расписания</dt><dd class="mono">{{ required.scheduled_execution_rate|rate }}</dd></div>
+    </dl>
+    <p class="state-note">Порог исполнения — комиссии немедленного выхода + его отрицательный двухногий ценовой эффект. Это отдельный ориентир, он не вычитается ещё раз из прогнозного PnL.</p>
+  </details>{% endif %}
+  <h3 class="calculator-subheading">Прогноз чистого результата</h3>
+  <div class="economics-tabs" role="tablist" aria-label="Сценарий фандинга">{% for kind in ['HISTORICAL', 'CURRENT', 'CONSERVATIVE'] %}<button type="button" role="tab" id="economics-tab-{{ kind }}" aria-controls="economics-panel-{{ kind }}" aria-selected="{{ 'true' if kind == 'HISTORICAL' else 'false' }}" data-economics-tab="{{ kind }}">{{ labels[kind] }}</button>{% endfor %}</div>
+  {% for kind in ['HISTORICAL', 'CURRENT', 'CONSERVATIVE'] %}
+  <div id="economics-panel-{{ kind }}" role="tabpanel" aria-labelledby="economics-tab-{{ kind }}" data-economics-panel="{{ kind }}" {% if kind != 'HISTORICAL' %}hidden{% endif %}>
+    {% set channel = economics.scenario(kind) %}
+    {% if channel and channel.projection.available %}
+    <div class="table-wrap"><table class="economics-forecast"><thead><tr><th>Дней</th><th>Funding</th><th>Все комиссии</th><th>Двухногий PnL</th><th>Чистый результат</th><th>ROI бюджет</th><th>ROI Spot + margin</th></tr></thead><tbody>
+    {% for forecast in economics.forecasts if forecast.kind == kind and forecast.basis.value == 'UNCHANGED' %}{% set value = forecast.result %}
+    <tr><td>{{ forecast.holding_days|decimal }}{% if forecast.holding_days == economics.parameters.holding_days %}<span class="row-note">Выбранный срок</span>{% endif %}</td><td class="mono">{{ value.funding_income|econ_money }}</td><td class="mono">{{ value.total_fees|econ_money }}</td><td class="mono">{{ value.basis_pnl|econ_money }}</td><td class="mono {% if value.net_result < 0 %}negative{% elif value.net_result > 0 %}positive{% endif %}">{{ value.net_result|econ_money }}</td><td class="mono">{{ value.return_on_total_capital|rate }}</td><td class="mono">{{ value.return_on_used_capital|rate }}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+    <p class="state-note">{% if kind == 'CURRENT' %}Дискретные выплаты в интервале (сейчас; конец периода], включая известную первую выплату.{% else %}Усреднённый доход за завершённые UTC-дни; история не нормализуется текущим интервалом выплат.{% endif %} Неизменный процентный базис. Spot-цена: входной VWAP × (1 + {{ economics.parameters.exit_spot_move_rate|rate }}). Exit fees зависят от этих сценарных цен. Не гарантия будущего результата.</p>
+    {% else %}<p class="state-note">Недостаточно данных для этого сценария; текущая ставка вместо истории не подставляется.</p>{% endif %}
+  </div>{% endfor %}
+  <details class="simple-disclosure"><summary>Риск базиса · выбранный срок {{ economics.parameters.holding_days|decimal }} д</summary>
+    <div class="table-wrap"><table class="economics-basis"><thead><tr><th>Funding</th><th>Базис</th><th>Spot PnL</th><th>SHORT PnL</th><th>Двухногий PnL</th><th>Все комиссии</th><th>Чистый результат</th></tr></thead><tbody>
+    {% for forecast in economics.forecasts if forecast.holding_days == economics.parameters.holding_days %}{% set value = forecast.result %}<tr><td>{{ labels[forecast.kind] }}</td><td>{{ forecast.basis.value|basis_scenario_ru }} · {{ value.exit_basis_rate|rate }}</td><td>{{ value.spot_pnl|econ_money }}</td><td>{{ value.futures_pnl|econ_money }}</td><td>{{ value.basis_pnl|econ_money }}</td><td>{{ value.total_fees|econ_money }}</td><td class="{% if value.net_result < 0 %}negative{% else %}positive{% endif %}">{{ value.net_result|econ_money }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    <p class="state-note">Basis PnL уже равен сумме Spot PnL и SHORT PnL и не прибавляется повторно. Расширение премии Futures вредит SHORT. Сближение — только сценарий, не гарантированная прибыль. При несовпадении количеств сохраняется ценовая экспозиция.</p>
+  </details>
+  {% else %}<p class="state-note">Экономика недоступна без исполнимого свежего открытия.</p>{% endif %}
+  {% for warning in economics.warnings if warning not in result.warnings %}<p class="state-note result-warning">{{ warning }}</p>{% endfor %}
+  <p class="state-note">История и снижение funding не предсказывают будущие выплаты. Spot не является обеспечением SHORT на другой бирже. Резерв и хедж не устраняют ликвидационный риск; режим маржи и стоимость исполнения проверяются в Tiger. Решение остаётся за пользователем.</p>
+</section>

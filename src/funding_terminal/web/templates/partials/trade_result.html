@@ -1,0 +1,88 @@
+{% from "partials/ui_icons.html" import icon with context %}
+<div data-calculation-output data-input-signature="{{ calculation_signature }}" data-server-time="{{ calculation_server_time }}" data-expires-at="{{ calculation_expires_at|default('') }}">
+  {% for row in calculations %}{% if economic_calculations.get(row.token) and economic_calculations[row.token].costs %}<span data-validation-token="{{ row.token }}" hidden></span>{% endif %}{% endfor %}
+  <h2>{% if calculation_comparison %}Сравнение маршрутов{% else %}План открытия{% endif %}</h2>
+  {% if calculation_error %}<p class="alert error" role="alert">{{ calculation_error }}</p>{% endif %}
+  <p class="alert error" data-calculation-stale hidden role="status">Расчёт устарел. Рассчитайте заново.</p>
+  <button type="button" class="button secondary small-button" data-update-calculation hidden>{{ icon('refresh-cw') }}Обновить расчёт</button>
+  {% if calculations and calculation_comparison %}
+  {% include "partials/trade_economics_comparison.html" %}
+  {% endif %}
+  {% if calculations %}{% set result = calculations[0] %}
+  {% set economics = economic_calculations.get(result.token) %}
+  {% set instruction_ready = economics.instruction_ready if economics else result.instruction_ready %}
+  <div data-trade-result data-token="{{ result.token }}" data-expires-at="{{ result.expires_at.isoformat() if result.expires_at else '' }}" data-ready="{{ 'true' if instruction_ready else 'false' }}" data-sizing-reused="{{ 'true' if result.sizing_reused else 'false' }}">
+    <div class="result-heading">
+      <strong class="badge {% if instruction_ready %}ok{% elif result.budget %}status{% else %}error{% endif %}" data-calculation-status>{{ 'Предварительный расчёт' if result.budget and not instruction_ready else calculator_status_labels[result.status] }}</strong>
+      <span class="state-note">{{ result.calculated_at|utc_seconds }} UTC · версия настроек {{ result.configuration_revision }}</span>
+    </div>
+    {% for warning in result.warnings %}<p class="state-note result-warning">{{ warning }}</p>{% endfor %}
+    {% if result.funding and result.funding.current and result.funding.current.last_funding_rate is not none and result.funding.current.last_funding_rate.is_finite() and result.funding.current.last_funding_rate < 0 %}<p class="state-note result-warning">Сохранённый прогноз funding отрицательный: SHORT платит funding, а не получает его.</p>{% endif %}
+    {% if result.budget and result.computation %}
+    {% set sizing = result.computation.result %}{% set analysis = result.computation.analysis %}{% set budget = result.budget %}
+    <p class="instruction-state {% if instruction_ready %}positive{% else %}negative{% endif %}">{% if instruction_ready %}Ручное исполнение через Tiger · Taker{% else %}Предварительный сценарий · не инструкция для открытия{% endif %}</p>
+    <div class="table-wrap"><table class="opening-instruction"><thead><tr><th>Параметр</th><th>BUY · LONG Spot</th><th>SELL · SHORT Futures</th></tr></thead><tbody>
+      <tr><th>Биржа / символ</th><td>{{ result.route.spot_exchange.value|title }} · {{ result.route.spot_symbol }}</td><td>{{ result.route.futures_exchange.value|title }} · {{ result.route.futures_symbol }}</td></tr>
+      <tr><th>Количество для ордера</th><td class="mono">{{ sizing.gross_spot_base_quantity|exact }} {{ result.asset }}</td><td class="mono">{{ result.futures_native_quantity|exact }} native qty</td></tr>
+      <tr><th>Количество базового актива</th><td class="mono">{{ sizing.net_spot_base_quantity|exact }} {{ result.asset }} после комиссии</td><td class="mono">{{ sizing.futures_quantity|exact }} {{ result.asset }}</td></tr>
+      <tr><th>VWAP исполнения, USDT</th><td class="mono">{{ analysis.spot_estimate.vwap_price|exact }}</td><td class="mono">{{ analysis.futures_estimate.vwap_price|exact }}</td></tr>
+      <tr><th>Номинал</th><td class="mono">{{ sizing.spot_notional|money }}</td><td class="mono">{{ sizing.futures_notional|money }}</td></tr>
+      <tr><th>Капитал / маржа</th><td class="mono">{{ budget.spot_notional|money }}</td><td class="mono">{{ budget.futures_margin|money }} · {{ sizing.leverage }}x</td></tr>
+      <tr><th>Комиссия открытия</th><td class="mono">{{ sizing.spot_fee|exact }} {{ result.asset if sizing.spot_fee_asset.value == 'BASE' else 'USDT' }} · {{ result.parameters.spot_execution.value|title }}</td><td class="mono">{{ budget.futures_entry_fee|money }} · {{ result.parameters.futures_execution.value|title }}</td></tr>
+    </tbody></table></div>
+    <p class="state-note">Native qty — единицы базового токена линейного USDT-контракта; не USD-контракты. {{ result.units.source }}; 1 native = {{ result.units.base_per_native_unit|exact }} {{ result.asset }}.</p>
+    <h3 class="calculator-subheading">Распределение бюджета, USDT</h3>
+    <dl class="key-values budget-values">
+      <div><dt>Общий бюджет</dt><dd class="mono">{{ budget.total_budget|money }}</dd></div>
+      <div><dt>Капитал позиции: Spot + маржа</dt><dd class="mono">{{ budget.position_capital|money }}</dd></div>
+      <div><dt>Комиссии открытия, денежный расход</dt><dd class="mono">{{ budget.cash_opening_fees|money }}</dd></div>
+      <div><dt>Денежные затраты открытия</dt><dd class="mono">{{ budget.opening_cash_outflow|money }}</dd></div>
+      <div><dt>Дополнительное удержание Order Cost</dt><dd class="mono">{{ budget.additional_hold|money }}</dd></div>
+      <div><dt>Резерв на {{ result.route.futures_exchange.value|title }} Futures</dt><dd class="mono">{{ budget.reserve|money }}</dd></div>
+      <div><dt>Всего выделено, включая резерв</dt><dd class="mono">{{ budget.total_allocated|money }}</dd></div>
+      <div><dt>Не использовано из бюджета</dt><dd class="mono">{{ budget.unused_trade_budget|money }}</dd></div>
+      <div><dt>Остаток Spot после открытия</dt><dd class="mono">{{ budget.spot_account_remaining|money }}</dd></div>
+      <div><dt>Свободно Futures после маржи, комиссий и резерва</dt><dd class="mono">{{ budget.futures_account_remaining|money }}</dd></div>
+    </dl>
+    {% if sizing.spot_fee_asset.value == 'BASE' %}<p class="state-note">Spot-комиссия {{ sizing.spot_fee|exact }} {{ result.asset }} ≈ {{ budget.spot_fee_value|money }} уже удержана из купленных монет. Повторно в USDT-расход не добавляется.</p>{% endif %}
+    {% if result.route.futures_exchange.value == 'BYBIT' %}<p class="state-note">Order Cost Bybit: резерв закрытия {{ budget.futures_closing_hold|money }} + дополнительный резерв открытия {{ budget.futures_opening_hold|money }}. Это удержание доступных средств, не уплаченная комиссия выхода. Ставка Non-VIP: {{ result.parameters.bybit_order_cost_fee_rate|rate }}.</p>{% endif %}
+    <details class="simple-disclosure"><summary>Ликвидность, хедж и данные</summary>
+      <dl class="key-values">
+        <div><dt>Доступность маршрута</dt><dd>{{ result.route.route_status.value }} · {{ result.route.route_eligible|yes_no_ru }}</dd></div>
+        <div><dt>Достаточность двух счетов и бюджета</dt><dd>{{ budget.within_limits|yes_no_ru }}</dd></div>
+        <div><dt>Лучший Spot Ask / Futures Bid, USDT</dt><dd class="mono">{{ analysis.spot_estimate.best_price|exact }} / {{ analysis.futures_estimate.best_price|exact }}</dd></div>
+        <div><dt>Исполнимый объём Spot / Futures</dt><dd>{{ analysis.spot_estimate.fully_fillable|yes_no_ru }} / {{ analysis.futures_estimate.fully_fillable|yes_no_ru }}</dd></div>
+        <div><dt>Хедж: Δ базового актива</dt><dd class="mono">{{ sizing.delta_base|exact }} {{ result.asset }}</dd></div>
+        <div><dt>Расхождение хеджа</dt><dd>{{ sizing.delta_mismatch_rate|rate }} · {{ sizing.status.value }}</dd></div>
+        <div><dt>Полное исполнение объёма по стаканам</dt><dd>{{ sizing.fully_fillable|yes_no_ru }}</dd></div>
+        <div><dt>Entry basis по VWAP, не прибыль</dt><dd>{{ analysis.executable_vwap_basis_rate|rate }}</dd></div>
+        <div><dt>Slippage Spot / Futures</dt><dd>{{ analysis.spot_estimate.slippage_rate|rate }} / {{ analysis.futures_estimate.slippage_rate|rate }}</dd></div>
+        <div><dt>Уровней Spot / Futures</dt><dd>{{ analysis.spot_estimate.levels_consumed }} / {{ analysis.futures_estimate.levels_consumed }}</dd></div>
+        <div><dt>Spot стакан, UTC</dt><dd>{{ analysis.spot.received_at|utc_seconds }}</dd></div>
+        <div><dt>Futures стакан, UTC</dt><dd>{{ analysis.futures.received_at|utc_seconds }}</dd></div>
+        <div><dt>Действует до, UTC</dt><dd>{{ result.expires_at|utc_seconds }}</dd></div>
+        <div><dt>Публичных HTTP-запросов / время</dt><dd>{{ result.http_attempts|sum(attribute=1) }} / {{ result.duration_seconds|seconds }}</dd></div>
+      </dl>
+      <p class="state-note">Свежесть обоих стаканов проверена при расчёте; срок снимков ограничен указанным временем. При истечении срока копирование блокируется.</p>
+      <p class="state-note">Spread и slippage уже учтены ценами BUY asks / SHORT bids и VWAP; отдельно не вычитаются. Маржа не равна номиналу Futures.</p>
+    </details>
+    {% if copy_values.get(result.token) and instruction_ready %}
+    <div class="copy-parameters" data-copy-parameters>{% for label, value in copy_values[result.token] %}<div><span>{{ label }}</span><strong class="mono">{{ value }}</strong><button type="button" class="icon-button icon-command" data-copy-value="{{ value }}" title="Копировать: {{ label }}" aria-label="Копировать: {{ label }}">{{ icon('copy') }}</button></div>{% endfor %}</div>
+    <p class="state-note" data-copy-status role="status"></p>
+    {% endif %}
+    {% if economics %}{% include "partials/trade_economics.html" %}{% endif %}
+    {% if economics %}<div class="actions wrap-actions registration-actions">
+      <form method="post" action="/trade-calculations/{{ result.token }}/save-forecast">
+        <input type="hidden" name="input_signature" value="{{ calculation_signature }}">
+        <button class="button secondary" type="submit">Сохранить первоначальный прогноз</button>
+      </form>
+      <form method="post" action="/trade-calculations/{{ result.token }}/save-forecast">
+        <input type="hidden" name="input_signature" value="{{ calculation_signature }}">
+        <button class="button" type="submit">Сделка открыта</button>
+      </form>
+    </div>{% endif %}
+    {% else %}<p class="state-note">Исполнимый объём не сформирован. Торговые параметры недоступны.</p>{% endif %}
+  </div>
+  {% endif %}
+  {% if calculations %}<p class="state-note trading-risk">Исполняйте вручную в Tiger. Цены и объёмы меняются; возможны частичное исполнение и незахеджированная нога. Сверьте фактически исполненные количества. Хедж не устраняет риск ликвидации SHORT; Spot и средства другой биржи не являются его обеспечением. Проверьте Order Cost, режим маржи и ликвидацию в Tiger. Цена ликвидации здесь не рассчитывается. Entry basis и прогноз funding не являются гарантированной прибылью.</p>{% endif %}
+</div>

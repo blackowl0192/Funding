@@ -37,3 +37,19 @@ async def test_missing_schema_has_an_actionable_error() -> None:
 
     with pytest.raises(DatabaseUnavailableError, match="schema is missing"):
         await check_schema_compatibility(EmptyDb(), Path("migrations"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("last,accepted", [(14, False), (15, True), (16, True), (17, False)])
+async def test_registration_migration_is_optional_but_old_and_unknown_are_strict(last, accepted):
+    class Db:
+        async def fetchval(self, query):
+            return True
+
+        async def fetch(self, query):
+            return [{"version": v} for v in range(1, last + 1)]
+
+    if accepted:
+        await check_schema_compatibility(Db(), Path("migrations"))
+    else:
+        with pytest.raises(DatabaseUnavailableError):
+            await check_schema_compatibility(Db(), Path("migrations"))

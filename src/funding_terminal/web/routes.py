@@ -4,7 +4,7 @@ import asyncio
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -26,10 +26,16 @@ from funding_terminal.domain.enums import (
     MarketType,
     OpportunityStatus,
 )
-from funding_terminal.domain.errors import FundingTerminalError, SettingsValidationError
+from funding_terminal.domain.errors import (
+    FundingTerminalError,
+    JobAlreadyRunningError,
+    SettingsValidationError,
+)
+from funding_terminal.domain.funding import current_funding_quality
 from funding_terminal.domain.funding_persistence import PositionContext
 from funding_terminal.domain.models import TradingSettings
 from funding_terminal.domain.routes import ExchangeCapitalAllocation, FeeSchedule
+from funding_terminal.domain.stable_funding import ScannerFilters, rolling_funding, today_funding
 from funding_terminal.exchange.binance.client import BinancePublicClient
 from funding_terminal.exchange.registry import ExchangeAdapterRegistry
 from funding_terminal.repositories.candidate_repository import FundingCandidateRepository
@@ -52,6 +58,7 @@ from funding_terminal.repositories.market_repository import (
 )
 from funding_terminal.repositories.opportunity_repository import OpportunityRepository
 from funding_terminal.repositories.settings_repository import SettingsRepository
+from funding_terminal.repositories.stable_funding_repository import StableFundingRepository
 from funding_terminal.repositories.symbol_repository import SymbolRepository
 from funding_terminal.services.exchange_service import RouteGenerationService
 from funding_terminal.services.financial_settings_service import save_financial_settings
@@ -81,7 +88,9 @@ from funding_terminal.services.readiness_service import readiness_snapshot
 from funding_terminal.services.route_feasibility_service import planning_feasibility_map
 from funding_terminal.services.settings_service import SettingsService
 from funding_terminal.services.settings_service import format_decimal as settings_format_decimal
+from funding_terminal.services.stable_funding_service import StableFundingService
 from funding_terminal.services.strategy_economics_service import StrategyEconomicsService
+from funding_terminal.services.trade_calculator_service import SimpleTradeCalculator
 from funding_terminal.services.universe_service import UniverseService
 from funding_terminal.web.formatting import (
     format_days_display,
@@ -94,8 +103,27 @@ from funding_terminal.web.formatting import (
     format_utc_display,
 )
 from funding_terminal.web.pagination import DEFAULT_PAGE_SIZE, build_pagination
+from funding_terminal.web.stable_scanner import (
+    REASONS_RU,
+    SORTS,
+    ScannerQuery,
+    display_rows,
+    parse_scanner_query,
+)
+from funding_terminal.web.trade_calculator import (
+    FORM_FIELDS,
+    STATUS_LABELS,
+    calculator_options,
+    copy_parameters,
+    economics_form_defaults,
+    input_signature,
+    parse_economics_form,
+    parse_trade_form,
+)
+from funding_terminal.web.trade_registration import router as registration_router
 
 router = APIRouter()
+router.include_router(registration_router)
 APP_PROJECT_ROOT = str(Path(__file__).resolve().parents[3])
 templates = Jinja2Templates(directory=Path(__file__).resolve().parent / "templates")
 
@@ -156,6 +184,33 @@ def _seconds(value: Decimal | None) -> str:
 
 def _utc(value: datetime | None) -> str:
     return format_utc_display(value)
+
+
+def _utc_seconds(value: datetime | None) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S") if value else "-"
+
+
+def _exact(value: Decimal | None) -> str:
+    if value is None:
+        return "-"
+    text = format(value, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _economics_money(value: Decimal | None) -> str:
+    if value is None:
+        return "-"
+    if value != 0 and (value.copy_abs() < Decimal("0.00000001") or value.adjusted() > 18):
+        return f"{value:.6E} USDT"
+    return f"{_exact(value.quantize(Decimal('0.00000001')))} USDT"
+
+
+def _economics_days(value: Decimal | None) -> str:
+    if value is None:
+        return "-"
+    if value != 0 and (value.copy_abs() < Decimal("0.001") or value.adjusted() > 18):
+        return f"{value:.3E}"
+    return format_decimal_display(value)
 
 
 def _streak_duration(count: int, interval_hours: Decimal | None) -> str:
@@ -425,6 +480,10 @@ templates.env.filters["quantity"] = format_quantity_display
 templates.env.filters["days"] = format_days_display
 templates.env.filters["seconds"] = _seconds
 templates.env.filters["utc"] = _utc
+templates.env.filters["utc_seconds"] = _utc_seconds
+templates.env.filters["exact"] = _exact
+templates.env.filters["econ_money"] = _economics_money
+templates.env.filters["econ_days"] = _economics_days
 templates.env.filters["streak"] = _streak_duration
 templates.env.filters["status_ru"] = _status_ru
 templates.env.filters["yes_no_ru"] = _yes_no_ru
@@ -437,7 +496,7 @@ templates.env.filters["rejection_fact"] = _rejection_fact
 templates.env.filters["rejection_requirement"] = _rejection_requirement
 
 
-@router.get("/", response_class=HTMLResponse)
+@router.get("/dashboard", response_class=HTMLResponse)
 async def dashboard(request: Request) -> HTMLResponse:
     services = _services(request)
     trading_settings = await services.settings_repo.get()
@@ -581,6 +640,306 @@ async def symbols_page(
     }
     template = "partials/symbol_table.html" if _is_htmx(request) else "symbols.html"
     return templates.TemplateResponse(request, template, context)
+
+
+def _scanner(request: Request) -> StableFundingService:
+    if not hasattr(request.app.state, "stable_funding_scanner"):
+        services = _services(request)
+        request.app.state.stable_funding_scanner = StableFundingService(
+            StableFundingRepository(services.db), services.settings,
+        )
+    return request.app.state.stable_funding_scanner
+
+
+def _scanner_query(request: Request) -> ScannerQuery:
+    try:
+        return parse_scanner_query(request.query_params)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _coins_context(request: Request) -> dict[str, object]:
+    services = _services(request)
+    query = _scanner_query(request)
+    result = await _scanner(request).scan(query.filters)
+    rows = display_rows(result.rows, query, now=result.as_of)
+    snapshot = await readiness_snapshot(services.db, services.settings)
+    refresh = await StableFundingRepository(services.db).refresh_state()
+    return {
+        "active": "coins", "rows": rows, "result": result, "query": query,
+        "sorts": SORTS, "reasons_ru": REASONS_RU,
+        "collector": snapshot.get("collector", "unknown"),
+        "last_update": refresh.get("last_success_at"), "refresh": refresh,
+        "collector_degraded": snapshot.get("status") != "ok",
+        "search": query.search, "sort": query.sort, "direction": query.direction,
+        "rank": {item.instrument_id: index + 1 for index, item in enumerate(result.rows)},
+        "rolling": {item.instrument_id: rolling_funding(item.history, now=result.as_of)
+                    for item in rows},
+    }
+
+
+@router.get("/", response_class=HTMLResponse)
+@router.get("/coins", response_class=HTMLResponse)
+async def coins_page(request: Request) -> HTMLResponse:
+    context = await _coins_context(request)
+    template = "partials/coins_content.html" if _is_htmx(request) else "coins.html"
+    return templates.TemplateResponse(request, template, context)
+
+
+@router.post("/coins/refresh", response_class=HTMLResponse)
+async def refresh_coins(request: Request) -> Response:
+    query = _scanner_query(request)
+    state = await StableFundingRepository(_services(request).db).request_refresh()
+    if not _is_htmx(request):
+        return RedirectResponse(f"/?{query.encoded}", status_code=303)
+    return templates.TemplateResponse(request, "partials/funding_refresh_status.html", {
+        "refresh": state, "query": query,
+    })
+
+
+@router.get("/coins/refresh-status", response_class=HTMLResponse)
+async def coins_refresh_status(request: Request) -> HTMLResponse:
+    query = _scanner_query(request)
+    state = await StableFundingRepository(_services(request).db).refresh_state()
+    headers = ({"HX-Trigger": "funding-refreshed"}
+               if state["status"] in {"COMPLETED", "PARTIAL"} else {})
+    return templates.TemplateResponse(request, "partials/funding_refresh_status.html", {
+        "refresh": state, "query": query,
+    }, headers=headers)
+
+
+async def _coin_context(
+    request: Request, base_asset: str, spot_exchange: str = "", futures_exchange: str = "",
+    futures_instrument_id: int | None = None,
+    form_values: dict[str, str] | None = None,
+) -> dict[str, object]:
+    services = _services(request)
+    asset = base_asset.strip().upper()
+    canonical = await services.symbols.list_canonical_assets((asset,))
+    if not canonical:
+        raise HTTPException(status_code=404, detail="Монета не найдена.")
+    routes = await StrategyRouteRepository(services.db).list_routes(
+        base_asset=asset, eligible_only=True,
+    )
+    requested_spot = _parse_exchange(exchange_value=spot_exchange)
+    requested_futures = _parse_exchange(exchange_value=futures_exchange)
+    if ((spot_exchange and requested_spot is None)
+        or (futures_exchange and requested_futures is None)):
+        raise HTTPException(status_code=400, detail="Биржа не поддерживается.")
+    scanner_data = await _scanner(request).scan(ScannerFilters())
+    stable_venues = tuple(item for item in scanner_data.venues if item.base_asset == asset)
+    if futures_instrument_id is not None:
+        preferred = next(
+            (item for item in stable_venues if item.instrument_id == futures_instrument_id
+             and (requested_futures is None or item.exchange == requested_futures)),
+            None,
+        )
+        if preferred is None:
+            raise HTTPException(status_code=404, detail="Futures инструмент недоступен для монеты.")
+        requested_futures = preferred.exchange
+    matching = tuple(
+        route for route in routes
+        if (requested_spot is None or route.spot_exchange == requested_spot)
+        and (requested_futures is None or route.futures_exchange == requested_futures)
+        and (futures_instrument_id is None
+             or route.futures_instrument_id == futures_instrument_id)
+    )
+    selected = (next((route for route in matching if route.spot_exchange == route.futures_exchange),
+                     matching[0]) if matching and requested_spot is None
+                else matching[0] if matching else None)
+    selected_spot = requested_spot or (selected.spot_exchange if selected else None)
+    default_futures = (
+        selected.futures_exchange if selected else
+        stable_venues[0].exchange if stable_venues else None
+    )
+    selected_futures = requested_futures or default_futures
+    selected_id = (futures_instrument_id or (selected.futures_instrument_id if selected else None))
+    funding = next(
+        (item for item in stable_venues if item.exchange == selected_futures
+         and (selected_id is None or item.instrument_id == selected_id)), None,
+    )
+    funding_quality = current_funding_quality(
+        funding.current if funding else None, now=scanner_data.as_of,
+        stale_seconds=services.settings.current_funding_stale_seconds,
+    )
+    events = (
+        await FundingEventRepository(services.db).list_events(
+            canonical[0][0], futures_instrument_id=funding.instrument_id,
+            limit=8, descending=True,
+        ) if funding is not None else ()
+    )
+    schedules = await FeeScheduleRepository(services.db).list_schedules()
+    settings = await services.settings_repo.get()
+    context: dict[str, object] = {
+        "active": "coins", "asset": asset, "routes": routes, "selected": selected,
+        "spot_exchanges": tuple(dict.fromkeys(route.spot_exchange for route in routes)),
+        "futures_exchanges": tuple(dict.fromkeys(item.exchange for item in stable_venues)),
+        "selected_spot": selected_spot, "selected_futures": selected_futures,
+        "funding": funding, "events": events, "settings": settings,
+        "funding_current_quality": funding_quality,
+        "funding_current_good": funding_quality.value == "GOOD",
+        "stable_venues": stable_venues,
+        "venue_current_good": {
+            item.instrument_id: current_funding_quality(
+                item.current, now=scanner_data.as_of,
+                stale_seconds=services.settings.current_funding_stale_seconds,
+            ).value == "GOOD" for item in stable_venues
+        },
+        "today": {item.instrument_id: today_funding(item.history, now=scanner_data.as_of)
+                  for item in stable_venues},
+        "spot_fee": _fee_schedule(
+            schedules, selected.spot_exchange, MarketType.SPOT,
+            execution_broker=selected.execution_broker,
+        ) if selected else None,
+        "futures_fee": _fee_schedule(
+            schedules, selected.futures_exchange, MarketType.PERPETUAL,
+            execution_broker=selected.execution_broker,
+        ) if selected else None,
+    }
+    context.update(await calculator_options(
+        services.db, services.settings, routes,
+        funding.instrument_id if funding else selected_id, selected_spot, schedules,
+    ))
+    if form_values is not None:
+        values = context["calculator_values"]
+        if isinstance(values, dict):
+            values.update({key: form_values[key] for key in FORM_FIELDS if key in form_values})
+    return context
+
+
+@router.get("/coins/{base_asset}", response_class=HTMLResponse)
+async def coin_page(
+    request: Request, base_asset: str, spot_exchange: str = "", futures_exchange: str = "",
+    futures_instrument_id: int | None = Query(default=None, gt=0),
+) -> HTMLResponse:
+    context = await _coin_context(request, base_asset, spot_exchange, futures_exchange,
+                                  futures_instrument_id)
+    return templates.TemplateResponse(request, "coin.html", context)
+
+
+def _calculator(request: Request) -> SimpleTradeCalculator:
+    if not hasattr(request.app.state, "simple_trade_calculator"):
+        services = _services(request)
+        if services.exchange_registry is None:
+            raise FundingTerminalError("Клиенты рыночных данных недоступны.")
+        request.app.state.simple_trade_calculator = SimpleTradeCalculator(
+            services.db, services.exchange_registry, services.settings, _scanner(request),
+        )
+    return request.app.state.simple_trade_calculator
+
+
+@router.get("/coins/{base_asset}/calculator-selection", response_class=HTMLResponse)
+async def calculator_selection(
+    request: Request, base_asset: str, futures_instrument_id: int = Query(gt=0),
+    spot_exchange: str = "",
+) -> HTMLResponse:
+    context = await _coin_context(request, base_asset, spot_exchange=spot_exchange,
+                                  futures_instrument_id=futures_instrument_id)
+    return templates.TemplateResponse(request, "partials/calculator_selection.html", context,
+                                       headers={"Cache-Control": "no-store"})
+
+
+@router.post("/coins/{base_asset}/calculate", response_class=HTMLResponse)
+async def calculate_simple_trade(request: Request, base_asset: str) -> HTMLResponse:
+    asset = base_asset.strip().upper()
+    form = await request.form()
+    values = {**economics_form_defaults(_services(request).settings),
+              **{str(key): str(value) for key, value in form.items()}}
+    signature = input_signature(values)
+    comparisons = values.get("action") == "compare"
+    context: dict[str, object] = {
+        "active": "coins", "asset": asset, "calculations": (), "calculation_error": None,
+        "calculation_signature": signature, "calculation_comparison": comparisons,
+        "calculator_status_labels": STATUS_LABELS, "copy_values": {},
+        "economic_calculations": {},
+        "calculation_server_time": datetime.now(UTC).isoformat(),
+    }
+    status = 200
+    parameters = None
+    try:
+        if len(asset) > 64 or not await _services(request).symbols.list_canonical_assets((asset,)):
+            raise HTTPException(status_code=404, detail="Монета не найдена.")
+        parameters = parse_trade_form(values)
+        economics_parameters = parse_economics_form(values)
+        service = _calculator(request)
+        results = await service.calculate(asset, parameters, compare=comparisons)
+        economics = {result.token: StrategyEconomicsService.calculate_prepared_trade(
+            result, economics_parameters,
+            current_stale_seconds=_services(request).settings.current_funding_stale_seconds,
+            marginal_net_return_rate=_services(request).settings.marginal_net_return_rate,
+        ) for result in results}
+        for result in results:
+            service.remember(result, signature, economics=economics[result.token])
+        context["calculations"] = results
+        context["economic_calculations"] = economics
+        expiries = [result.expires_at for result in results
+                    if result.expires_at is not None and economics[result.token].costs is not None]
+        context["calculation_expires_at"] = min(expiries).isoformat() if expiries else ""
+        context["copy_values"] = {result.token: copy_parameters(result)
+            for result in results if economics[result.token].instruction_ready}
+        context["calculation_server_time"] = datetime.now(UTC).isoformat()
+    except JobAlreadyRunningError:
+        status, context["calculation_error"] = 409, "Расчёт этой монеты уже выполняется."
+    except (ValueError, DecimalException):
+        status = 400
+        context["calculation_error"] = (
+            "Параметры сделки невалидны. Проверьте бюджет, резерв, плечо и комиссии."
+        )
+    except FundingTerminalError as exc:
+        status, context["calculation_error"] = 503, str(exc)
+    if _is_htmx(request):
+        return templates.TemplateResponse(
+            request, "partials/trade_result.html", context,
+            status_code=status, headers={"Cache-Control": "no-store"},
+        )
+    if parameters is not None:
+        page = await _coin_context(request, asset, spot_exchange=parameters.spot_exchange.value,
+                                    futures_instrument_id=parameters.futures_instrument_id,
+                                    form_values=values)
+        page.update(context)
+        return templates.TemplateResponse(request, "coin.html", page, status_code=status,
+                                           headers={"Cache-Control": "no-store"})
+    return templates.TemplateResponse(request, "calculation_error.html", context,
+                                       status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/trade-calculations/{token}/validate")
+async def validate_simple_calculation(request: Request, token: str) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except ValueError:
+        return JSONResponse({"valid": False, "reason": "Некорректный запрос проверки."},
+                            status_code=400, headers={"Cache-Control": "no-store"})
+    signature = payload.get("input_signature") if isinstance(payload, dict) else None
+    if not isinstance(signature, str) or len(signature) > 8192:
+        return JSONResponse(
+            {"valid": False, "reason": "Параметры расчёта невалидны."}, status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        for_copy = payload.get("for_copy", True)
+        if not isinstance(for_copy, bool):
+            raise ValueError("Invalid validation purpose")
+        valid, reason = await _calculator(request).validity(token, signature, for_copy=for_copy)
+    except ValueError:
+        return JSONResponse(
+            {"valid": False, "reason": "Неверные параметры проверки."}, status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    except FundingTerminalError:
+        valid, reason = False, "Актуальность расчёта не подтверждена. Рассчитайте заново."
+    return JSONResponse({"valid": valid, "reason": reason}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/active-trade", response_class=HTMLResponse)
+async def active_trade_page(request: Request) -> HTMLResponse:
+    from funding_terminal.web.trade_registration import active_trade
+    return await active_trade(request)
+
+
+@router.get("/trade-history", response_class=HTMLResponse)
+async def trade_history_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request, "trade_history.html", {"active": "trade_history"})
 
 
 @router.get("/funding", response_class=HTMLResponse)

@@ -1,0 +1,18 @@
+{% if econ.costs %}
+<dl class="key-values">
+  <div><dt>Фактические комиссии открытия</dt><dd>{{ econ.costs.entry_fees|econ_money }}</dd></div>
+  <div><dt>Предполагаемые комиссии закрытия</dt><dd>{{ econ.costs.exit_fees|econ_money }}</dd></div>
+  <div><dt>Все четыре комиссии</dt><dd>{{ econ.costs.total_fees|econ_money }}</dd></div>
+  <div><dt>Входной базис</dt><dd>{{ econ.entry_basis|rate }}</dd></div>
+</dl>
+<div class="table-wrap"><table><thead><tr><th>Сценарий</th><th>За выплату</th><th>За сутки</th><th>Выплат до окупаемости</th><th>Дней</th><th>Ожидаемая дата</th></tr></thead><tbody>
+{% for row in econ.funding %}<tr><th>{{ {'CURRENT':'Текущий', 'HISTORICAL':'Исторический 14д', 'CONSERVATIVE':'Консервативный'}[row.projection.kind] }}</th><td>{{ row.income_per_payment|econ_money }}</td><td>{{ row.daily_income|econ_money }}</td><td>{{ row.fee_payback.payments if row.fee_payback and row.fee_payback.payments is not none else '-' }}{% if row.fee_payback and row.fee_payback.equivalent_schedule %} (экв.){% endif %}</td><td>{{ row.fee_payback.continuous_days|econ_days if row.fee_payback else '-' }}</td><td>{% if row.fee_payback and row.fee_payback.at %}<time datetime="{{ row.fee_payback.at.isoformat() }}" data-local-time>{{ row.fee_payback.at|utc_seconds }} UTC</time>{% else %}-{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<h3 class="calculator-subheading">Прогноз, не фактический результат</h3>
+<div class="table-wrap"><table><thead><tr><th>Сценарий</th><th>Дней</th><th>Funding</th><th>Чистый результат</th><th>ROI бюджет</th><th>ROI Spot + margin</th></tr></thead><tbody>
+{% for row in econ.forecasts %}{% if row.basis.value == 'UNCHANGED' %}<tr><td>{{ {'CURRENT':'Текущий', 'HISTORICAL':'Исторический 14д', 'CONSERVATIVE':'Консервативный'}[row.kind] }}</td><td>{{ row.holding_days|exact }}</td><td>{{ row.result.funding_income|econ_money }}</td><td class="{{ 'positive' if row.result.net_result > 0 else 'negative' if row.result.net_result < 0 else '' }}">{{ row.result.net_result|econ_money }}</td><td>{{ row.result.return_on_total_capital|rate }}</td><td>{{ row.result.return_on_used_capital|rate }}</td></tr>{% endif %}{% endfor %}
+</tbody></table></div>
+<p class="state-note">Неизменный процентный базис; будущая Spot-цена следует исходному сценарию. Entry basis не гарантированная прибыль. Dust остаётся активом, не полученными USDT.</p>
+{% else %}<p class="state-note">Полная экономика недоступна: необходимые фактические данные или комиссии закрытия не подтверждены.</p>{% endif %}
+{% for warning in econ.warnings %}<p class="state-note">{{ warning }}</p>{% endfor %}
+<p class="state-note">Пересчитано <time datetime="{{ econ.evaluated_at.isoformat() }}" data-local-time>{{ econ.evaluated_at|utc_seconds }} UTC</time> · версия настроек {{ econ.configuration_revision }}. Прогноз начинается <time datetime="{{ econ.forecast_from.isoformat() }}" data-local-time>{{ econ.forecast_from|utc_seconds }} UTC</time>. Накопленные реальные выплаты не проверялись.</p>

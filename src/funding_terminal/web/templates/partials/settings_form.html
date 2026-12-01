@@ -7,8 +7,8 @@
 
 <form class="settings-form" method="post" action="/settings" data-settings-form
       hx-post="/settings" hx-target="closest .panel" hx-swap="innerHTML">
-  <section class="settings-section">
-    <h2>Капитал</h2>
+  <details class="settings-section" open>
+    <summary><h2>Доступный капитал</h2></summary>
     <h3>Binance</h3>
     <div class="form-grid">
       <label>
@@ -41,10 +41,10 @@
       <div><span>Общий капитал</span><strong data-derived="total_capital">{{ exchange_total_capital|decimal }}</strong></div>
       <div><span>Макс. фьючерсный notional</span><strong data-derived="total_futures_capacity">{{ exchange_total_futures_capacity|decimal }}</strong></div>
     </div>
-  </section>
+  </details>
 
-  <section class="settings-section">
-    <h2>Комиссии Binance</h2>
+  <details class="settings-section" open>
+    <summary><h2>Binance — комиссии</h2></summary>
     <p class="helper-text">Введите фактическую комиссию после всех скидок, %</p>
     <h3>Спот</h3>
     <div class="form-grid">
@@ -78,10 +78,10 @@
         <div class="alert error">Binance Futures: комиссии нужно сохранить вручную.</div>
       {% endif %}
     </div>
-  </section>
+  </details>
 
-  <section class="settings-section">
-    <h2>Комиссии Bybit</h2>
+  <details class="settings-section" open>
+    <summary><h2>Bybit — комиссии</h2></summary>
     <p class="helper-text">Введите фактическую комиссию после всех скидок, %</p>
     <h3>Спот</h3>
     <div class="form-grid">
@@ -115,13 +115,13 @@
         <div class="alert error">Bybit Futures: комиссии нужно сохранить вручную.</div>
       {% endif %}
     </div>
-  </section>
+  </details>
 
-  <section class="settings-section">
-    <h2>Режим исполнения</h2>
+  <details class="settings-section">
+    <summary><h2>Настройки торговой стратегии</h2></summary>
     <p class="helper-text">Маржа фьючерсов - средства, используемые как обеспечение фьючерсной позиции.</p>
     <fieldset class="segmented">
-      <legend>Futures leverage</legend>
+      <legend>Плечо Futures</legend>
       {% for leverage in [1, 2] %}
         <label>
           <input type="radio" name="futures_leverage" value="{{ leverage }}"
@@ -140,10 +140,10 @@
         </label>
       {% endfor %}
     </fieldset>
-  </section>
+  </details>
 
-  <section class="settings-section">
-    <h2>Отбор кандидатов</h2>
+  <details class="settings-section">
+    <summary><h2>Настройки фандинга</h2></summary>
     <div class="form-grid">
       <label>
         <span>Период анализа, дней</span>
@@ -201,10 +201,10 @@
         <span>Требовать хорошее качество данных</span>
       </label>
     </div>
-  </section>
+  </details>
 
-  <section class="settings-section">
-    <h2>Удержание и выход</h2>
+  <details class="settings-section">
+    <summary><h2>Расширенные настройки</h2></summary>
     <div class="form-grid">
       <label>
         <span>Отрицательных выплат для сигнала выхода</span>
@@ -232,7 +232,7 @@
                value="{{ settings.funding_trend_tolerance_rate|percent }}" required>
       </label>
     </div>
-  </section>
+  </details>
 
   <button class="button" type="submit">Сохранить настройки</button>
 </form>

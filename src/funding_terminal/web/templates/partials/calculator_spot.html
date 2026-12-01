@@ -1,0 +1,6 @@
+<label id="calculator-spot-choice" {% if selection_swap %}hx-swap-oob="true"{% endif %}><span>Биржа LONG Spot</span>
+  <select name="spot_exchange" required {% if not calculator_spots %}disabled{% endif %}
+          hx-get="/coins/{{ asset }}/calculator-selection" hx-trigger="change" hx-target="#coin-funding" hx-swap="outerHTML" hx-include="closest form" hx-sync="closest form:replace">
+    {% for exchange in calculator_spots %}<option value="{{ exchange.value }}" {% if exchange == calculator_spot %}selected{% endif %}>{{ exchange.value|title }}</option>{% else %}<option value="">Нет маршрутов</option>{% endfor %}
+  </select>
+</label>

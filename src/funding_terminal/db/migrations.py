@@ -60,10 +60,21 @@ async def check_schema_compatibility(db: Database, migrations_dir: Path) -> None
             "Database schema is missing. Run python -m funding_terminal migrate."
         )
     rows = await db.fetch("SELECT version FROM schema_migrations ORDER BY version")
+    supported = tuple(migration.version for migration in discover_migrations(migrations_dir))
+    applied = tuple(int(row["version"]) for row in rows)
+    # Registration is an optional capability until the owner approves migration
+    # 016 for production. Keep all existing analytics/collector schema checks strict.
     validate_schema_versions(
-        (migration.version for migration in discover_migrations(migrations_dir)),
-        (int(row["version"]) for row in rows),
+        supported,
+        applied,
+        require_current=False,
     )
+    missing_required = set(supported) - {16} - set(applied)
+    if missing_required:
+        versions = ", ".join(str(v) for v in sorted(missing_required))
+        raise DatabaseUnavailableError(
+            f"Database migrations missing: {versions}. Run python -m funding_terminal migrate."
+        )
 
 
 class MigrationRunner:

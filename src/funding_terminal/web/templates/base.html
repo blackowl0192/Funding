@@ -9,25 +9,36 @@
   <script src="{{ url_for('static', path='/app.js') }}" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">К содержимому</a>
   <div class="app-shell">
     <aside class="sidebar">
       <a class="brand" href="/">
         <span class="brand-mark">FA</span>
         <span>
           <strong>Funding Arbitrage</strong>
-          <small>Stage 5.2 Ranking</small>
+          <small>Terminal</small>
         </span>
       </a>
-      <nav class="nav">
-        <a class="{% if active == 'dashboard' %}active{% endif %}" href="/">Обзор</a>
-        <a class="{% if active == 'symbols' %}active{% endif %}" href="/symbols">Монеты</a>
-        <a class="{% if active == 'funding' %}active{% endif %}" href="/funding">Фандинг</a>
-        <a class="{% if active == 'routes' %}active{% endif %}" href="/routes">Маршруты</a>
-        <a class="{% if active == 'settings' %}active{% endif %}" href="/settings">Настройки</a>
+      <nav class="nav" aria-label="Основное меню">
+        <a class="{% if active == 'coins' %}active{% endif %}" href="/" {% if active == 'coins' %}aria-current="page"{% endif %}>Монеты</a>
+        <a class="{% if active == 'active_trade' %}active{% endif %}" href="/active-trade" {% if active == 'active_trade' %}aria-current="page"{% endif %}>Активная сделка</a>
+        <a class="{% if active == 'trade_history' %}active{% endif %}" href="/trade-history" {% if active == 'trade_history' %}aria-current="page"{% endif %}>История сделок</a>
+        <a class="{% if active == 'settings' %}active{% endif %}" href="/settings" {% if active == 'settings' %}aria-current="page"{% endif %}>Настройки</a>
       </nav>
+      <details class="nav-advanced" data-advanced-menu>
+        <summary>Расширенная аналитика</summary>
+        <nav class="nav" aria-label="Расширенная аналитика">
+          <a class="{% if active == 'dashboard' %}active{% endif %}" href="/dashboard">Обзор и диагностика</a>
+          <a class="{% if active == 'funding' %}active{% endif %}" href="/funding">Аналитика фандинга</a>
+          <a class="{% if active == 'routes' and request.query_params.get('sort') != 'score' %}active{% endif %}" href="/routes">Торговые маршруты</a>
+          <a class="{% if active == 'routes' and request.query_params.get('sort') == 'score' %}active{% endif %}" href="/routes?sort=score&amp;direction=desc">Рейтинг возможностей</a>
+          <a class="{% if active == 'symbols' %}active{% endif %}" href="/symbols">Отбор кандидатов</a>
+        </nav>
+      </details>
     </aside>
 
-    <main class="content">
+    <main class="content" id="main-content" tabindex="-1">
+      <div id="ui-network-error" class="alert error" role="alert" hidden>Не удалось получить ответ сервера. Повторите действие.</div>
       {% block content %}{% endblock %}
     </main>
   </div>

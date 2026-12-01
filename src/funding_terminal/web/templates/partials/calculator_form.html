@@ -1,0 +1,59 @@
+<section class="flat-section" aria-labelledby="trade-parameters">
+  <h2 id="trade-parameters">Параметры сделки</h2>
+  <form id="trade-calculator-form" method="post" action="/coins/{{ asset }}/calculate"
+        hx-post="/coins/{{ asset }}/calculate" hx-target="#trade-calculation-result" hx-swap="innerHTML"
+        hx-sync="this:drop" hx-indicator="#calculator-loading" data-trade-calculator data-busy-form>
+    <div class="calculator-inputs">
+      <label><span>Общий бюджет, USDT</span><input name="total_budget" type="number" inputmode="decimal" min="0.00000001" max="1000000000" step="any" value="{{ calculator_values.total_budget }}" required></label>
+      <label><span>Биржа SHORT Futures</span><select name="futures_instrument_id" required {% if not calculator_futures %}disabled{% endif %}
+          hx-get="/coins/{{ asset }}/calculator-selection" hx-trigger="change" hx-target="#coin-funding" hx-swap="outerHTML" hx-include="closest form" hx-sync="closest form:replace">
+        {% for instrument in calculator_futures %}<option value="{{ instrument.id }}" data-exchange="{{ instrument.exchange.value }}" {% if instrument.id|string == calculator_values.futures_instrument_id %}selected{% endif %}>{{ instrument.exchange.value|title }} · {{ instrument.exchange_symbol }}</option>{% else %}<option value="">Нет маршрутов</option>{% endfor %}
+      </select></label>
+      {% include "partials/calculator_spot.html" %}
+      <fieldset class="segmented"><legend>Плечо Futures</legend>{% for leverage in ['1', '2'] %}<label><input type="radio" name="leverage" value="{{ leverage }}" {% if calculator_values.leverage == leverage %}checked{% endif %}>{{ leverage }}x</label>{% endfor %}</fieldset>
+      <label><span>Резерв на Futures, % бюджета</span><input name="reserve_percent" type="number" inputmode="decimal" min="0" max="99.999999" step="any" value="{{ calculator_values.reserve_percent }}" required></label>
+    </div>
+    <div class="calculator-modes">
+      {% for field, name in [('spot_execution', 'Исполнение Spot'), ('futures_execution', 'Исполнение Futures')] %}
+      <fieldset class="segmented"><legend>{{ name }}</legend>{% for mode in ['TAKER', 'MAKER'] %}<label><input type="radio" name="{{ field }}" value="{{ mode }}" {% if calculator_values[field] == mode %}checked{% endif %}>{{ mode|title }}</label>{% endfor %}</fieldset>
+      {% endfor %}
+    </div>
+    <p class="state-note" data-maker-note hidden>Maker: условный сценарий комиссии по Taker VWAP, не готовая инструкция. Исполнение лимитных ордеров не гарантировано.</p>
+    <label class="calculator-checkbox" data-cross-confirmation {% if not calculator_cross_available %}hidden{% endif %}>
+      <input type="hidden" name="cross_asset_confirmed" value="0"><input type="checkbox" name="cross_asset_confirmed" value="1" {% if calculator_values.cross_asset_confirmed == '1' %}checked{% endif %}>
+      Для межбиржевых маршрутов: подтверждаю в Tiger одинаковый актив и единицы количества на двух биржах
+    </label>
+    <details class="simple-disclosure" data-bybit-details {% if calculator_route and calculator_route.futures_exchange.value == 'BYBIT' %}open{% endif %} {% if not calculator_bybit_available %}hidden{% endif %}>
+      <summary>Bybit · резерв комиссии закрытия</summary>
+      <div class="bybit-cost-input">
+        <label><span>Non-VIP Taker ставка для Order Cost, %</span><input name="bybit_order_cost_fee_percent" type="number" inputmode="decimal" min="0" max="99.999999" step="any" value="{{ calculator_values.bybit_order_cost_fee_percent }}"></label>
+        <label class="calculator-checkbox"><input type="hidden" name="bybit_order_cost_confirmed" value="0"><input type="checkbox" name="bybit_order_cost_confirmed" value="1" {% if calculator_values.bybit_order_cost_confirmed == '1' %}checked{% endif %}>Сверил ставку резервирования в Tiger/Bybit</label>
+      </div>
+      <p class="state-note">Это не конечная торговая комиссия Tiger. Удержание для SHORT: номинал × (1 + 1 / плечо) × ставка. Без подтверждения доступен только предварительный расчёт.</p>
+    </details>
+    <div class="form-grid economics-main-inputs">
+      <label><span>Свой срок удержания, дней</span><input name="holding_days" type="number" min="0.000001" max="3650" step="any" value="{{ calculator_values.holding_days }}" required></label>
+      <label><span>Желаемый срок окупаемости, дней</span><input name="desired_break_even_days" type="number" min="0.000001" max="3650" step="any" value="{{ calculator_values.desired_break_even_days }}" required></label>
+    </div>
+    <details class="simple-disclosure"><summary>Допущения экономики и комиссии закрытия</summary>
+      <div class="calculator-modes">
+        {% for field, name in [('spot_exit_execution', 'Продажа Spot'), ('futures_exit_execution', 'Закрытие SHORT')] %}
+        <fieldset class="segmented"><legend>{{ name }}</legend>{% for mode in ['TAKER', 'MAKER'] %}<label><input type="radio" name="{{ field }}" value="{{ mode }}" {% if calculator_values[field] == mode %}checked{% endif %}>{{ mode|title }}</label>{% endfor %}</fieldset>
+        {% endfor %}
+      </div>
+      <div class="form-grid">
+        <label><span>Доля положительного FR 14д в консервативном сценарии, %</span><input name="conservative_percent" type="number" min="0" max="100" step="any" value="{{ calculator_values.conservative_percent }}" required></label>
+        <label><span>Расширение базиса в стресс-сценарии, п.п.</span><input name="adverse_basis_percent" type="number" min="0" max="100" step="any" value="{{ calculator_values.adverse_basis_percent }}" required></label>
+        <label><span>Изменение будущей Spot-цены, %</span><input name="exit_spot_move_percent" type="number" min="-99.999999" max="1000" step="any" value="{{ calculator_values.exit_spot_move_percent }}" required></label>
+      </div>
+      <p class="state-note">Базис — Futures / Spot − 1. По умолчанию будущая Spot-цена равна входной. Коэффициент консервативности — гипотеза; отрицательная история не уменьшается. Maker при закрытии — условный сценарий, не гарантированное исполнение.</p>
+    </details>
+    {% include "partials/calculator_accounts.html" %}
+    {% if calculator_issues and not calculator_routes %}<p class="state-note">{{ calculator_issues|join(' ') }}</p>{% endif %}
+    <div class="actions wrap-actions calculator-actions">
+      <button class="button" type="submit" name="action" value="calculate" {% if not calculator_route %}disabled{% endif %}>{{ icon('calculator') }}Рассчитать сделку</button>
+      <button class="button secondary" type="submit" name="action" value="compare" {% if not calculator_route %}disabled{% endif %}>Сравнить маршруты</button>
+      <span id="calculator-loading" class="loading-note" role="status">Получение стаканов…</span>
+    </div>
+  </form>
+</section>

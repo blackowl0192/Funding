@@ -1,0 +1,39 @@
+Stage 6.4 - Trade Economics and Break-Even
+Repository D:\FUNDING\app; preserve all dirty Stage 6.1/6.2/6.3 work.
+No migrations, schema changes, deletions, orders, private APIs, new dependencies,
+portfolio/positions/monitoring, TOP changes or commit/push. Stop before 6.5.
+
+USER CONFIRMED: percentage basis with explicit Spot-price assumption; ROI
+denominator Spot notional + margin. Sellable Spot quantity rounded down, dust
+marked separately as inventory, NOT received USDT. Preserve legacy defaults.
+
+1. DONE - inspect instructions, required reports and directly related engines.
+   Prompt: Verify code, not old report claims. Trace BASE/QUOTE fee cash flows,
+   existing PnL/VWAP, funding history quality, schedule and revision contracts.
+2. DONE - existing scenario engine extended; 55 targeted domain/compatibility tests passed.
+   Prompt: Reuse calculate_scenario and two-leg PnL. Add typed projections and
+   exact schedule/count/payback helpers. Separate fee-only, execution-aware and
+   basis effects. Historical = GOOD daily14, conservative scales positive only.
+   Use Decimal; never invent missing history, schedules, fees or exit liquidity.
+3. DONE - 25 targeted service/compatibility tests passed: reuse/TTL and source invalidation.
+   Prompt: Reuse valid sizing/books when only economics parameters change. No
+   new API per scenario/period. Invalidate on finance, forecast/schedule/history
+   changes. Keep result RAM-only and typed; scope SQL/source checks to route.
+4. DONE - integrated Web UI; targeted Web/financial/freshness tests passed.
+   Prompt: Preserve opening instructions; add costs, three paybacks, forecasts,
+   required funding, basis stress and explicit comparison. All Maker remains a
+   conditional scenario. No guaranteed-profit/open-trade command. Client only
+   displays server financial outputs, never recalculates money.
+5. DONE - 572 full pytest passed, ruff/mypy/diff checks passed; 72 live outcomes
+   across 5 actual candidates, 14 book API calls, 0 extra Economics API calls.
+   Desktop/mobile passed. Exact CEILING matched 432 saved paybacks offline.
+   Final DTO metadata only: 27 targeted tests, targeted mypy/ruff passed.
+   Prompt: Cover all 22 numerical cases, cash-flow reconciliation, intervals,
+   schedule boundaries, partial/stale/changed sources, no repeated sizing/API.
+   Use existing verification DB with rollback and one full validation pass.
+   Live: actual candidates, budgets 100/500/1000/5000, x1/x2, available venues;
+   do not tune inputs for positive results. Check desktop/mobile and Collector.
+6. DONE - final report restored from saved evidence before Stage 6.5.
+   Prompt: Save STAGE_6_4_FINAL_REPORT.md with formulas, actual evidence, source
+   assumptions, files, API/timings and limitations. Confirm schema/finance hashes,
+   no orders, no new stage and no commit/push.

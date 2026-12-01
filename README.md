@@ -23,6 +23,62 @@ strength and strict input freshness; see [financial ranking](Status_Stage/FINANC
 Item 8 adds bounded lot-aligned sizing and final-quantity VWAP; see
 [executable hedge sizing](Status_Stage/EXECUTABLE_HEDGE_REPORT_2026-11-30.txt).
 
+Stage 6.1 presents a simple saved-data interface at `/`: Coins, Active Trade,
+Trade History and Settings. Dashboard is retained at `/dashboard`; all existing
+funding, symbols, routes and calculation endpoints remain in Advanced Analytics.
+`/coins/{asset}` shows saved Futures funding/history and routes. The original
+Stage 6.1 calculator/registration placeholders are superseded by Stages 6.3-6.5
+below; the existing advanced Spot-budget calculator remains available separately.
+[Stage 6.1 report](Status_Stage/STAGE_6_1_FINAL_REPORT.md).
+
+Stage 6.2 replaces the Coins selection with Stable Funding Scanner: up to 30 unique
+canonical assets ranked by actual completed UTC-day funding, separately per Futures
+instrument. Historical rates are summed, never multiplied by the current interval.
+Defaults: 14 complete days, at least 80% positive days, positive 7d/14d means and 14d
+median, current rate > 0, at least 72 hours of actual positive payments, fresh GOOD
+data, active USDT perpetual and Spot on at least one supported venue. These are
+experimental thresholds, not optimized parameters or net-profit estimates.
+Filters are validated URL parameters, independent of Candidate Score settings.
+Unknown/missing history is not zero; ambiguous interval changes/gaps are PARTIAL
+and excluded. Longest saved-history streak is a conservative lower bound if
+historical cadence changes cannot be disambiguated.
+
+The refresh button queues a durable `stable-funding-refresh` collector job. It uses
+existing current sync and incremental history sync (12h overlap), not full backfill
+on every click. Progress and instrument checkpoints survive Web/worker restarts;
+if Collector is stopped the request waits. GET pages only read saved data, with
+per-instrument cached history invalidated by event count/max ID or UTC day change.
+`SIMPLE_TRADING_MODE=true` (default) disables only automatic opportunity ranking;
+manual Advanced Analytics ranking remains available. `/ready` marks ranking DISABLED
+in this mode without hiding other job errors. No migrations/indexes are added.
+[Stage 6.2 report](Status_Stage/STAGE_6_2_FINAL_REPORT.md).
+
+Stages 6.3/6.4 add total-budget sizing and funding/fee/basis projections directly
+to the coin page. They do not submit orders or verify account balances/fills.
+Maker remains a conditional scenario. See the
+[calculator](Status_Stage/STAGE_6_3_FINAL_REPORT.md) and
+[economics](Status_Stage/STAGE_6_4_FINAL_REPORT.md) reports.
+
+Stage 6.5 adds manual trade registration: save the server-created forecast, enter
+actual fills and confirmed fees, review differences and explicitly confirm.
+The saved forecast survives restart and cannot be updated; actual execution and
+its recalculated forecast are separate. Missing fees/conversions are unknown,
+not zero. BASE-denominated Spot fees reduce inventory and are not paid twice.
+One ACTIVE or INCOMPLETE trade is enforced transactionally and by a partial unique
+index. High hedge mismatch uses the existing tolerance and marks INCOMPLETE, but
+does not prevent recording real exposure. Corrections have an audit trail;
+completing an initially missing/partial leg is a separate change kind and cannot
+resize an already completed leg. There is no monitoring or closing mechanism.
+
+Migration `016_trade_registration.sql` was verified ONLY on a separate verification
+database. Do not apply it to the working database without explicit owner approval
+and a newly verified backup. Runtime still accepts schema 015 for existing analytics;
+`/active-trade` explicitly reports registration pending until 016 is installed.
+No startup path applies migrations automatically. Actual execution timestamps are
+stored in UTC; the form includes explicit UTC offsets and browser-local display.
+GET Active Trade loads saved PostgreSQL data without order books or exchange calls.
+See [Stage 6.5 report](Status_Stage/STAGE_6_5_FINAL_REPORT.md).
+
 Use Python 3.14 and PostgreSQL. `constraints-windows-py314.txt` records the tested Windows
 environment (runtime and development packages); it is not a hash-verified lock file.
 Install with `pip install -e ".[dev]" -c constraints-windows-py314.txt` on a new environment.
@@ -50,7 +106,8 @@ marks old opportunity caches obsolete without deleting their numerical results. 
 `python -m funding_terminal collector` (`--once` runs one due-job cycle, not a dry run).
 Collector jobs persist checkpoints, errors and next-run times in `collector_jobs`:
 observer every 60s, metadata every 6h, history/backfill batches of 10 every 30s,
-saved-data candidate evaluation every 5m and top-30-asset ranking every 2m.
+saved-data candidate evaluation every 5m and requested scanner refreshes every poll.
+Top-30-asset ranking every 2m runs automatically only with `SIMPLE_TRADING_MODE=false`.
 Full 30-day backfill is a separate rolling scan, repeated 24h after cycle completion.
 Interrupted work is idempotent; promised observations missed while offline remain MISSED.
 Public API reservations/cooldowns are shared by Web/CLI/collector through PostgreSQL.

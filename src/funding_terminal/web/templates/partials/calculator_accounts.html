@@ -1,0 +1,16 @@
+<div id="calculator-accounts" {% if selection_swap %}hx-swap-oob="true"{% endif %}>
+  {% if calculator_route %}
+  <div class="fee-lines">
+    {% for name, fee, good in [('Spot', calculator_spot_fee, calculator_spot_fee_good), ('Futures', calculator_futures_fee, calculator_futures_fee_good)] %}
+    <div><span>{{ name }} · Maker / Taker</span><strong class="mono {% if not good %}negative{% endif %}">{% if good %}{{ fee.effective_maker_fee|rate }} / {{ fee.effective_taker_fee|rate }}{% else %}Не подтверждены{% endif %}</strong></div>
+    {% endfor %}
+  </div>
+  {% set spot_account = calculator_allocations.get(calculator_route.spot_exchange) %}
+  {% set futures_account = calculator_allocations.get(calculator_route.futures_exchange) %}
+  <p class="state-note account-note">Ручные лимиты, не данные личного кабинета: {{ calculator_route.spot_exchange.value|title }} Spot <strong>{{ spot_account.spot_capital_usdt|money if spot_account else '-' }}</strong>; {{ calculator_route.futures_exchange.value|title }} Futures <strong>{{ futures_account.futures_capital_usdt|money if futures_account else '-' }}</strong>. Резерв целиком на выбранном Futures-счёте.</p>
+  {% if not calculator_spot_fee_good or not calculator_futures_fee_good %}<p class="negative small-value">Подтвердите конечные комиссии Tiger в <a class="link" href="/settings">настройках</a>.</p>{% endif %}
+  <a class="link small-value" href="/routes/{{ calculator_route.id }}">Расширенный расчёт бюджета Spot</a>
+  {% else %}<p class="state-note">Выбранный торговый маршрут недоступен. Нет маршрутов с подтверждёнными спецификациями.</p>
+  {% if selected %}<a class="link small-value" href="/routes/{{ selected.id }}">Расширенный расчёт бюджета Spot</a>{% endif %}
+  {% endif %}
+</div>

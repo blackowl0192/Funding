@@ -232,10 +232,9 @@ def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingR
             ),
         )
     futures_margin_remaining = futures_margin_available - futures_margin_required
-    delta_base = net_base - futures_quantity
+    delta_base, mismatch_rate = hedge_mismatch(net_base, futures_quantity)
     delta_notional = delta_base * spot_price
     hedge_ratio = futures_quantity / net_base if net_base > ZERO else None
-    mismatch_rate = abs(delta_base) / net_base if net_base > ZERO else None
     suggested_quantity = None
     if mismatch_rate is not None and mismatch_rate > sizing_input.max_hedge_mismatch_rate:
         status = HedgeSizingStatus.HEDGE_MISMATCH_TOO_HIGH
@@ -304,6 +303,21 @@ def calculate_max_feasible_hedge(sizing_input: HedgeSizingInput) -> HedgeSizingR
         warnings=tuple(warnings),
         suggested_spot_base_quantity=suggested_quantity,
     )
+
+
+def hedge_mismatch(
+    spot_quantity: Decimal, futures_quantity: Decimal
+) -> tuple[Decimal, Decimal | None]:
+    delta = spot_quantity - futures_quantity
+    return delta, abs(delta) / spot_quantity if spot_quantity > ZERO else None
+
+
+def spot_entry_fee_value(
+    fee: Decimal,
+    entry_price: Decimal,
+    fee_asset: FeeDeductionAsset,
+) -> Decimal:
+    return fee * entry_price if fee_asset == FeeDeductionAsset.BASE else fee
 
 
 def spot_trade_quote_budget_for_cap(

@@ -1,0 +1,12 @@
+<div class="table-wrap"><table class="route-comparison economics-comparison"><thead><tr><th>Spot → Futures</th><th>SHORT qty</th><th>Spot + margin</th><th>Текущий FR</th><th>FR 14д / сутки</th><th>Все комиссии</th><th>Выплат</th><th>Дней</th><th>Net 7д</th><th>ROI бюджета 7д</th><th>Entry basis</th><th>Предупреждения</th></tr></thead><tbody>
+  {% for row in calculations %}{% set full = economic_calculations.get(row.token) %}{% set hist = full.scenario('HISTORICAL') if full else none %}{% set current = full.scenario('CURRENT') if full else none %}{% set week = full.forecast('HISTORICAL', 7) if full else none %}
+  <tr><td>{{ row.route.spot_exchange.value|title if row.route else row.parameters.spot_exchange.value|title }} → {{ row.route.futures_exchange.value|title if row.route else '-' }}{% if loop.first %}<span class="row-note">Выбранный</span>{% endif %}</td>
+    <td>{{ row.computation.result.futures_quantity|quantity if row.budget else '-' }}</td><td>{{ row.budget.position_capital|money if row.budget else '-' }}</td>
+    <td>{{ current.projection.rate_per_payment|rate if current and current.projection.available else '-' }}</td><td>{{ hist.projection.daily_rate|rate if hist and hist.projection.available else '-' }}</td>
+    <td>{{ full.costs.total_fees|econ_money if full and full.costs else '-' }}</td>
+    <td>{{ hist.fee_payback.payments if hist and hist.fee_payback and hist.fee_payback.payments is not none else '-' }}</td><td>{{ hist.fee_payback.continuous_days|econ_days if hist and hist.fee_payback and hist.fee_payback.continuous_days is not none else '-' }}</td>
+    <td class="{% if week and week.result.net_result < 0 %}negative{% elif week %}positive{% endif %}">{{ week.result.net_result|econ_money if week else '-' }}</td><td>{{ week.result.return_on_total_capital|rate if week else '-' }}</td>
+    <td>{{ row.computation.analysis.executable_vwap_basis_rate|rate if row.budget else '-' }}</td><td class="comparison-warning">{% if full %}{{ full.assessments|join('; ') }}{% endif %}{% for warning in row.warnings %}<span class="row-note">{{ warning }}</span>{% endfor %}</td></tr>
+  {% endfor %}
+</tbody></table></div>
+<p class="state-note">Сравнение: исторический FR 14д, неизменный процентный базис, 7 дней, одинаковые бюджет/плечо/резерв. Выплаты — эквивалент по текущему расписанию. Недоступные значения не заменяются нулём.</p>

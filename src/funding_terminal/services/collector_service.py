@@ -24,12 +24,14 @@ from funding_terminal.repositories.funding_repository import (
     FundingStatisticsRepository,
     FundingSyncRepository,
 )
+from funding_terminal.repositories.stable_funding_repository import StableFundingRepository
 from funding_terminal.repositories.symbol_repository import SymbolRepository
 from funding_terminal.services.exchange_service import InstrumentSyncService, RouteGenerationService
 from funding_terminal.services.funding_candidate_service import FundingCandidateDiscoveryService
 from funding_terminal.services.funding_observer_service import FundingSettlementObservationService
 from funding_terminal.services.funding_service import FundingAnalyticsService, FundingHistoryService
 from funding_terminal.services.opportunity_service import OpportunityRankingService
+from funding_terminal.services.stable_funding_refresh_service import StableFundingRefreshService
 
 logger = logging.getLogger(__name__)
 
@@ -89,9 +91,12 @@ class CollectorService:
                 self._history_jobs,
                 partial(self._run_job, "candidates", self._settings.collector_candidates_seconds,
                         self._candidates),
-                partial(self._run_job, "ranking", self._settings.collector_ranking_seconds,
-                        self._rank),
+                self._scanner_refresh,
             ]
+            if not self._settings.simple_trading_mode:
+                operations.append(partial(
+                    self._run_job, "ranking", self._settings.collector_ranking_seconds, self._rank,
+                ))
             workers: list[asyncio.Task[None]] = []
             try:
                 if once:
@@ -147,6 +152,11 @@ class CollectorService:
     async def _history_jobs(self) -> None:
         await self._run_job("history", self._settings.collector_history_seconds, self._history)
         await self._run_job("backfill", self._settings.collector_history_seconds, self._backfill)
+
+    async def _scanner_refresh(self) -> None:
+        await StableFundingRefreshService(
+            StableFundingRepository(self._db), self._registry, self._settings,
+        ).run_pending()
 
     async def _heartbeat(self) -> None:
         await self._db.execute(

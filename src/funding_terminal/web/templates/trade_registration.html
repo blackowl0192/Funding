@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "partials/ui_icons.html" import icon with context %}
+{% macro number(name, label, required=false) %}<label><span>{{ label }}</span><input type="number" inputmode="decimal" name="{{ name }}" value="{{ values.get(name, '') }}" min="0" max="1000000000000" step="any" {% if required %}required{% endif %}></label>{% endmacro %}
+{% macro text(name, label) %}<label><span>{{ label }}</span><input name="{{ name }}" value="{{ values.get(name, '') }}" maxlength="200"></label>{% endmacro %}
+{% macro time_input(name, label) %}<div class="registration-time"><label><span>{{ label }}</span><input type="datetime-local" name="{{ name }}" data-registration-time data-utc-value="{{ utc_times.get(name, '') }}" value="{{ time_inputs.get(name, '') }}" step="1"></label><label><span>UTC offset</span><input name="{{ name }}_offset" value="{{ values.get(name + '_offset', '+00:00') }}" pattern="[+-][0-9]{2}:[0-9]{2}" maxlength="6" aria-label="UTC offset: {{ label }}"></label></div>{% endmacro %}
+{% block title %}{{ 'Исправление сделки' if trade else 'Регистрация сделки' }} · {{ snapshot.asset }}{% endblock %}
+{% block content %}
+<div class="simple-view registration-view">
+<header class="page-header"><div><h1>{{ snapshot.asset }} · {{ 'Исправление сделки' if trade else 'Регистрация сделки' }}</h1><p class="muted">{{ original.opening.route.spot_exchange }} Spot LONG → {{ original.opening.route.futures_exchange }} Perpetual SHORT · {{ original.opening.route.execution_broker }}</p></div><a class="button secondary" href="/active-trade">Активная сделка</a></header>
+{% if error %}<p class="alert error" role="alert">{{ error }}</p>{% endif %}
+{% if snapshot_stale %}<p class="alert">Первоначальный расчёт устарел. Регистрация уже открытой реальной позиции доступна.</p>{% endif %}
+{% if not trade %}<p class="alert">Первоначальный прогноз сохранён. Открытая сделка ещё не зарегистрирована. Предварительные количества и цены необходимо сверить с фактическим исполнением в Tiger.</p>{% endif %}
+<details class="simple-disclosure"><summary>Первоначальный прогноз</summary>{% include 'partials/saved_forecast.html' %}</details>
+<form method="post" action="/trade-forecasts/{{ snapshot.id }}/preview" data-registration-form>
+{% if trade %}<input type="hidden" name="trade_id" value="{{ trade.id }}"><input type="hidden" name="revision" value="{{ trade.revision }}">{% endif %}
+<div class="registration-legs">
+{% for name, title in [('spot','LONG Spot'),('futures','SHORT Futures')] %}{% set is_spot = name == 'spot' %}
+<section class="flat-section"><h2>{{ title }}</h2><p>{{ original.opening.route.spot_exchange if is_spot else original.opening.route.futures_exchange }} · {{ original.opening.route.spot_symbol if is_spot else original.opening.route.futures_symbol }}</p>
+<label class="calculator-checkbox"><input type="checkbox" name="{{ name }}_opened" value="1" {% if values.get(name + '_opened') == '1' %}checked{% endif %}>Позиция фактически открыта</label>
+<div class="form-grid">
+{{ number(name + '_quantity', 'Куплено монет (gross)' if is_spot else 'Базового актива в SHORT') }}
+{% if is_spot %}{{ number('spot_net_quantity', 'Монет после списания комиссии (net)') }}{% else %}{{ number('futures_contracts', 'Native quantity / контракты, если применимо') }}{% endif %}
+{{ number(name + '_price', 'Средняя фактическая цена, USDT') }}{{ number(name + '_notional', 'Фактическая стоимость покупки, USDT' if is_spot else 'Фактический номинал, USDT') }}
+{% if not is_spot %}{{ number('futures_margin', 'Фактически выделенное обеспечение, USDT') }}{{ number('futures_leverage', 'Плечо') }}<label><span>Режим маржи</span><select name="futures_margin_mode">{% for value,label in [('', 'Не указан'),('CROSS','Cross'),('ISOLATED','Isolated')] %}<option value="{{ value }}" {% if values.get('futures_margin_mode') == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>{{ number('futures_liquidation_price', 'Цена ликвидации из Tiger, необязательно') }}{% endif %}
+</div>
+{{ time_input(name + '_opened_at', 'Дата и время фактического исполнения') }}
+{{ text(name + '_order_id', 'ID ордера, необязательно') }}
+<label class="calculator-checkbox"><input type="checkbox" name="{{ name }}_complete" value="1" {% if values.get(name + '_complete') == '1' %}checked{% endif %}>Исполнение этой ноги завершено</label>
+<h3 class="calculator-subheading">Фактическая комиссия</h3><p class="state-note">Пустая сумма означает «неизвестно», не ноль. Расчётная комиссия остаётся в исходном прогнозе.</p>
+<div class="form-grid">{{ number(name + '_fee_amount', 'Списанная сумма в исходной валюте') }}{{ text(name + '_fee_currency', 'Валюта: USDT, базовый актив, BNB…') }}</div>
+<label class="calculator-checkbox"><input type="checkbox" name="{{ name }}_fee_confirmed" value="1" {% if values.get(name + '_fee_confirmed') == '1' %}checked{% endif %}>Сверил фактически списанную комиссию</label>
+<details class="simple-disclosure"><summary>Оценка комиссии не в USDT</summary><div class="form-grid">{{ number(name + '_fee_conversion_rate', 'USDT за единицу валюты комиссии') }}{{ text(name + '_fee_conversion_source', 'Источник подтверждённого курса') }}</div>{{ time_input(name + '_fee_conversion_at', 'Время курса') }}<p class="state-note">Без достоверного курса исходная комиссия сохранится, денежная оценка останется неизвестной.</p></details>
+</section>{% endfor %}
+</div>
+<section class="flat-section"><h2>Капитал и комментарий</h2><div class="form-grid">{{ number('total_budget', 'Общий бюджет, USDT', true) }}{{ number('reserve', 'Фактический резерв, USDT', true) }}{% for account in accounts %}{{ number('reserve_' + account, 'Резерв ' + account + ', USDT', true) }}{% endfor %}</div>
+<label><span>Причина открытия</span><textarea name="reason" maxlength="1000" rows="2">{{ values.get('reason', '') }}</textarea></label><label><span>Комментарий</span><textarea name="comment" maxlength="4000" rows="3">{{ values.get('comment', '') }}</textarea></label>
+{% if trade %}<label><span>Тип изменения</span><select name="change_kind"><option value="CORRECTION" {% if values.get('change_kind', 'CORRECTION') == 'CORRECTION' %}selected{% endif %}>Исправление ошибочно введённых данных</option>{% if can_complete %}<option value="COMPLETE_INITIAL_EXECUTION" {% if values.get('change_kind') == 'COMPLETE_INITIAL_EXECUTION' %}selected{% endif %}>Дополнение первоначально неполного исполнения</option>{% endif %}</select></label><label><span>Причина исправления данных / дополнения</span><textarea name="correction_reason" maxlength="1000" rows="2" required>{{ values.get('correction_reason', '') }}</textarea></label><label class="calculator-checkbox"><input type="checkbox" name="correction_confirmed" value="1" required {% if values.get('correction_confirmed') == '1' %}checked{% endif %}>Подтверждаю выбранный тип изменения. Это не масштабирование или закрытие уже исполненной позиции.</label>{% endif %}
+<button class="button" type="submit">{{ icon('calculator') }}Проверить фактические параметры</button></section>
+</form>
+{% if preview %}{% set analysis = preview.analysis %}{% set econ = analysis.economics %}
+<section class="flat-section" data-registration-preview><h2>Проверка перед сохранением</h2><strong class="badge {{ 'ok' if analysis.status == 'ACTIVE' else 'error' }}">{{ analysis.status }}</strong>
+{% for warning in analysis.warnings %}<p class="alert error">{{ warning }}</p>{% endfor %}
+<div class="table-wrap"><table><thead><tr><th>Показатель</th><th>Расчёт</th><th>Факт</th><th>Отклонение</th></tr></thead><tbody>{% for row in comparison %}<tr><th>{{ row.label }}</th><td>{{ row.expected|rate if row.basis else row.expected|exact }}</td><td>{{ row.actual|rate if row.basis else row.actual|exact }}</td><td>{{ row.delta|rate if row.basis else row.delta|exact }}{% if row.percent is not none %} USDT · {{ row.percent|rate }}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+<p class="state-note">Отклонение цены не равно чистому проскальзыванию: между расчётом и исполнением мог измениться рынок.</p>
+<dl class="key-values"><div><dt>Разница количества</dt><dd>{{ analysis.hedge.delta_quantity|exact }} {{ snapshot.asset }}</dd></div><div><dt>Расхождение / допустимый порог</dt><dd>{{ analysis.hedge.mismatch_rate|rate }} / {{ analysis.hedge.tolerance|rate }}</dd></div><div><dt>Остаточная экспозиция</dt><dd>{{ analysis.hedge.direction }} · {{ analysis.hedge.exposure_usdt|econ_money }}</dd></div><div><dt>Качество хеджа</dt><dd>{{ analysis.hedge.quality }}</dd></div></dl>
+<h3 class="calculator-subheading">Экономика по фактическому исполнению</h3>{% include 'partials/registered_economics.html' %}
+<form method="post" action="/trade-registration/{{ preview.id }}/confirm" data-registration-confirm><label class="calculator-checkbox"><input type="checkbox" name="facts_confirmed" value="1" required>Подтверждаю фактические данные, показанные в этой проверке. Позиции исполнены вручную в указанном объёме либо явно отмечены как неполные.</label><p class="alert error" data-registration-changed hidden>Параметры изменены. Проверьте фактические данные заново.</p><button class="button" type="submit">{{ 'Сохранить исправление' if trade else 'Зарегистрировать сделку' }}</button></form>
+</section>{% endif %}
+<p class="state-note">Автоматические ордера не отправляются. Мониторинг не подключён. Расчёт цены ликвидации не выполняется.</p>
+</div>
+{% endblock %}

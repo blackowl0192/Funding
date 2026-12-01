@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from funding_terminal.domain.enums import Exchange, ExecutionBroker, MarketType, RouteStatus
@@ -31,6 +32,7 @@ class ExchangeInstrumentRecord:
     quantity_step_size: Decimal | None = None
     minimum_quantity: Decimal | None = None
     minimum_notional: Decimal | None = None
+    metadata_updated_at: datetime | None = None
 
     @property
     def is_active(self) -> bool:

@@ -34,11 +34,19 @@ async def readiness_snapshot(db: Database, settings: Settings) -> dict[str, obje
                (SELECT COUNT(*) FROM market_quotes WHERE NOT is_valid) AS invalid_quotes
         """
     )
+    visible_jobs = [dict(job) for job in jobs]
+    for job in visible_jobs:
+        job["enabled"] = not (job["name"] == "ranking" and settings.simple_trading_mode)
+        if not job["enabled"]:
+            job["previous_status"], job["previous_error"] = job["status"], job["error"]
+            job["status"], job["error"] = "DISABLED", None
     return {
-        "status": "ok" if worker_ok and not any(job["error"] for job in jobs) else "degraded",
+        "status": ("ok" if worker_ok and not any(job["error"] for job in visible_jobs)
+                   else "degraded"),
         "database": "ok",
         "collector": "running" if worker_ok else "stopped_or_stale",
         "heartbeat_age_seconds": age,
         "coverage": dict(coverage) if coverage else {},
-        "jobs": [dict(job) for job in jobs],
+        "jobs": visible_jobs,
+        "simple_trading_mode": settings.simple_trading_mode,
     }

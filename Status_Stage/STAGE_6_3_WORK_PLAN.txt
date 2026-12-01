@@ -1,0 +1,43 @@
+Stage 6.3 - Simple Trade Calculator
+Repository: D:\FUNDING\app. Preserve uncommitted Stage 6.1/6.2 work.
+No commit/push, migrations, orders, positions, cleanup or private APIs. Stop before 6.4.
+
+Decisions / pending clarification
+- x1, reserve 10%, Taker/Taker; total budget must be entered by the user.
+- Until reply: reserve on selected Futures account; unknown units are unavailable,
+  never inferred from a numeric prefix. Cross-venue identity needs confirmation.
+- USER CONFIRMED: Maker is a conditional reference scenario, not ready and no copy.
+- Bybit order cost includes a closing-fee hold. Separate this encumbrance from
+  paid opening fees, margin and user reserve. USER CONFIRMED a separate confirmed
+  non-VIP rate field; missing rate is not zero, no ready instruction without proof.
+- Account balances remain manually configured, not verified private API data.
+
+1. DONE - typed result and total-budget sizing (targeted tests passed).
+   Execution prompt: Reuse requested engines and reports. Expose prepared context
+   in HedgeSizingService so budget trials reuse exact lot-aligned sizing/final VWAP
+   without repeated SQL. Enforce two account caps, fees, reserve, units and existing
+   mismatch threshold. Add the mandatory numerical and invalid-input tests.
+2. DONE - selected-route market orchestration (mock tests passed, max 4 books).
+   Execution prompt: Use existing clients/budgets for selected asset books only.
+   Share fresh books across explicit comparison of at most four routes. Validate
+   identity, metadata/market freshness, fees and configuration revision; count
+   physical request attempts in request-local context. No ranking/backfill.
+3. DONE - calculator UI and ephemeral validity (targeted HTTP tests passed).
+   Execution prompt: Keep Stage 6.2 source/aggregates and advanced pages. Add compact
+   inputs, instructions, budget/checks, exact copy, busy/error states and explicit
+   comparison. Invalidate on parameter/revision/TTL change, disable stale copy.
+   Never persist a calculation as a position or in a new DB table.
+4. DONE - 520 pytest passed, ruff/mypy/diff checks passed; 40 live scenarios,
+   5 assets, 4 venue pairs, x1/x2, plus below-minimum and stale-metadata cases.
+   Desktop/mobile and copy guards passed; system clipboard deliberately stubbed.
+   Execution prompt: Use existing verification DB with rollback and unique runtime
+   temp. Run pytest, ruff check ., mypy src, git diff --check. Test all four venue
+   combinations, x1/x2, varied budgets/minimum/lot restrictions for five assets,
+   no orders. Check desktop/mobile, API counts/timing, settings/schema fingerprints,
+   /live and /ready. Do not repeat discovery or install dependencies.
+5. DONE - STAGE_6_3_FINAL_REPORT.md saved; stop before 6.4, no commit/push.
+   Final template-only additions: 17 targeted Web tests passed, including NaN
+   funding rendering; targeted ruff passed. Full suite was not rerun needlessly.
+   Execution prompt: Save Status_Stage/STAGE_6_3_FINAL_REPORT.md with actual files,
+   formulas, assumptions, tests, API counts/timings and five real-market results.
+   Separate manual/configured inputs from observed markets; do not start 6.4.

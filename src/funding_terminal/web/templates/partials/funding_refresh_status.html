@@ -1,0 +1,10 @@
+<div id="funding-refresh-status" class="refresh-status" role="status"
+     {% if refresh.status in ['PENDING', 'RUNNING'] %}data-refresh-running="true" hx-get="/coins/refresh-status?{{ query.encoded }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  {% set checkpoint = refresh.checkpoint %}
+  {% if refresh.status == 'PENDING' %}<span>Обновление в очереди Collector.</span>
+  {% elif refresh.status == 'RUNNING' %}<span>Обновление: {% if checkpoint.get('phase') == 'current' %}текущие ставки · {{ checkpoint.get('exchange_index', 0) }} / 2 бирж{% else %}новые выплаты · {{ checkpoint.get('cursor', 0) }} / {{ checkpoint.get('history_total', 0) }} инструментов{% endif %}.</span>
+  {% elif refresh.status == 'COMPLETED' %}<span class="positive">Фандинг обновлён · новых выплат: {{ checkpoint.get('inserted', 0) }} · {{ refresh.completed_at|utc }}.</span>
+  {% elif refresh.status == 'PARTIAL' %}<span class="negative">Обновление выполнено частично · {{ refresh.completed_at|utc }}.</span>
+  {% else %}<span class="muted">Обновление не запрошено.</span>{% endif %}
+  {% if refresh.error %}<p class="state-note negative">{{ refresh.error }}</p>{% endif %}
+</div>

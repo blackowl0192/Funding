@@ -830,7 +830,7 @@ def _client(db: FakeDb | None = None) -> TestClient:
 
 
 def test_dashboard_200() -> None:
-    response = _client().get("/")
+    response = _client().get("/dashboard")
     assert response.status_code == 200
     assert "Funding Arbitrage Terminal" in response.text
     assert "Обзор" in response.text
@@ -977,10 +977,10 @@ def test_settings_200() -> None:
     response = _client().get("/settings")
     assert response.status_code == 200
     assert "Общий капитал" in response.text
-    assert "Комиссии Binance" in response.text
-    assert "Комиссии Bybit" in response.text
+    assert "Binance — комиссии" in response.text
+    assert "Bybit — комиссии" in response.text
     assert "Введите фактическую комиссию после всех скидок, %" in response.text
-    assert "Удержание и выход" in response.text
+    assert "Расширенные настройки" in response.text
     assert "Скидка" not in response.text
 
 

@@ -1,0 +1,87 @@
+{% from "partials/ui_icons.html" import icon with context %}
+<section id="coins-content" class="simple-view" aria-labelledby="coins-title"
+         hx-get="/?{{ query.encoded }}" hx-trigger="funding-refreshed from:body" hx-swap="outerHTML">
+  <header class="page-header">
+    <h1 id="coins-title">Монеты</h1>
+    <form method="post" action="/coins/refresh?{{ query.encoded }}" data-busy-form
+          hx-post="/coins/refresh?{{ query.encoded }}" hx-target="#funding-refresh-status" hx-swap="outerHTML"
+          hx-disabled-elt="find button" hx-indicator="#funding-loading">
+      <button id="funding-refresh-button" class="button" type="submit" {% if refresh.status in ['PENDING', 'RUNNING'] %}disabled{% endif %}>
+        {{ icon('refresh-cw') }}<span>Обновить фандинг</span>
+      </button>
+    </form>
+  </header>
+  <div class="data-status" aria-label="Состояние данных">
+    <span>Последнее успешное обновление: <time>{{ last_update|utc }}</time></span>
+    <span class="status-dot {% if collector == 'running' and not collector_degraded %}online{% else %}offline{% endif %}">
+      Collector: {% if collector == 'running' %}работает{% if collector_degraded %}, есть предупреждения{% endif %}{% else %}остановлен или недоступен{% endif %}
+    </span>
+    <span>Проверено: <strong>{{ result.checked }}</strong></span>
+    <span>Подходит: <strong>{{ result.passed }}</strong></span>
+    <span>Показано: <strong>{{ rows|length }}</strong></span>
+  </div>
+  <p class="htmx-indicator loading-note" id="funding-loading" role="status">Запрос обновления…</p>
+  {% include "partials/funding_refresh_status.html" %}
+  {% if collector != 'running' %}<p class="state-note">Collector недоступен. Запрошенное обновление ожидает его запуска.</p>{% endif %}
+  <form class="scanner-filters" method="get" action="/" hx-get="/" hx-target="#coins-content" hx-swap="outerHTML" hx-push-url="true">
+    <div class="coin-filters">
+      <label><span class="sr-only">Поиск монеты</span><input type="search" name="search" value="{{ search }}" placeholder="Поиск монеты" maxlength="64"></label>
+      <label><span class="sr-only">Сортировка</span><select name="sort" aria-label="Сортировка монет">{% for value, label in sorts.items() %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label><span class="sr-only">Порядок</span><select name="direction" aria-label="Порядок сортировки"><option value="desc" {% if direction == 'desc' %}selected{% endif %}>По убыванию</option><option value="asc" {% if direction == 'asc' %}selected{% endif %}>По возрастанию</option></select></label>
+      <button class="button secondary" type="submit">Применить</button>
+    </div>
+    <details class="simple-disclosure scanner-disclosure"><summary>Фильтры отбора</summary>
+      <div class="scanner-filter-grid">
+        <label><span>Период анализа</span><select name="days">{% for days in [7, 14, 30] %}<option value="{{ days }}" {% if query.filters.days == days %}selected{% endif %}>{{ days }} дней</option>{% endfor %}</select></label>
+        <label><span>Положительных дней, % ≥</span><input name="min_positive" type="number" min="0" max="100" step="0.1" value="{{ query.values.min_positive }}" required></label>
+        <label><span>Средний суточный FR, % ≥</span><input name="min_mean" type="number" min="0" max="1000000" step="0.0001" value="{{ query.values.min_mean }}" required></label>
+        <label><span>Медианный суточный FR, % ≥</span><input name="min_median" type="number" min="0" max="1000000" step="0.0001" value="{{ query.values.min_median }}" required></label>
+        <label><span>Положительная серия, дней ≥</span><input name="min_streak" type="number" min="0" max="365" step="0.1" value="{{ query.values.min_streak }}" required></label>
+        <label><span>Максимум монет</span><input name="limit" type="number" min="1" max="30" value="{{ query.filters.limit }}" required></label>
+      </div>
+      <div class="scanner-switches">
+        {% for name, label in [('positive_current', 'Текущий FR > 0'), ('binance', 'Binance'), ('bybit', 'Bybit')] %}
+        <input type="hidden" name="{{ name }}" value="0"><label class="checkbox"><input type="checkbox" name="{{ name }}" value="1" {% if query.values[name] == '1' %}checked{% endif %}><span>{{ label }}</span></label>
+        {% endfor %}
+      </div>
+      <div class="actions"><button class="button secondary" type="submit">Применить</button><a class="link" href="/">Сбросить фильтры</a></div>
+    </details>
+  </form>
+  <div class="table-wrap" tabindex="0" aria-label="Монеты, до 30 строк">
+    <table class="coins-table stable-coins-table">
+      <thead><tr>
+        <th scope="col">№</th><th scope="col">Монета</th><th scope="col">Futures</th>
+        <th scope="col" title="Прогноз ближайшей выплаты, не реализованный доход">Текущий FR</th><th scope="col">Интервал</th>
+        <th scope="col" title="Сумма фактических выплат за скользящие 24 часа">FR 24ч</th>
+        <th scope="col">Средний FR 7д</th><th scope="col">Средний FR 14д</th><th scope="col">Средний FR 30д</th>
+        <th scope="col" title="Завершённые UTC-сутки за 14 дней">Положительных дней</th>
+        <th scope="col" title="От первой до последней фактической выплаты серии">Положительная серия</th>
+        <th scope="col">Следующая выплата, UTC</th><th scope="col"><span class="sr-only">Действие</span></th>
+      </tr></thead>
+      <tbody>
+      {% for row in rows %}
+        {% set href = '/coins/' ~ row.base_asset ~ '?futures_exchange=' ~ row.exchange.value ~ '&futures_instrument_id=' ~ row.instrument_id %}
+        <tr>
+          <td class="muted">{{ rank[row.instrument_id] }}</td>
+          <td><a class="link asset-link" href="{{ href }}">{{ row.base_asset }}</a></td><td>{{ row.exchange.value|title }}</td>
+          <td class="mono {% if row.current.last_funding_rate > 0 %}positive{% elif row.current.last_funding_rate < 0 %}negative{% endif %}">{{ row.current.last_funding_rate|rate }}</td>
+          <td class="mono">{{ row.current.funding_interval_hours|hours }}</td>
+          <td class="mono">{{ rolling[row.instrument_id]|rate }}</td>
+          {% for days in [7, 14, 30] %}<td class="mono {% if row.history.window(days).mean_daily is none %}muted{% endif %}">{{ row.history.window(days).mean_daily|rate }}</td>{% endfor %}
+          <td class="mono">{{ row.history.window(14).positive_day_ratio|ratio }}</td>
+          <td class="mono" title="{{ row.history.current_streak.count }} фактических выплат">{{ row.history.current_streak.duration_days|decimal }} д</td>
+          <td class="mono small-value">{{ row.current.next_funding_time|utc }}</td>
+          <td><a class="button secondary small-button icon-command" href="{{ href }}" title="Рассчитать сделку" aria-label="Рассчитать сделку {{ row.base_asset }}">{{ icon('calculator') }}</a></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="13" class="empty-state"><strong>Подходящих монет пока нет</strong><p>Нет актуальных кандидатов по действующим фильтрам{% if search %} для «{{ search }}»{% endif %}.</p></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="table-caption muted">{{ result.as_of|utc }} · до 30 уникальных монет · суточные ставки за завершённые UTC-дни</p>
+  <details class="simple-disclosure"><summary>Причины отклонения</summary>
+    <dl class="rejection-counts">{% for reason, count in result.rejections.items() %}<div><dt>{{ reasons_ru.get(reason, reason) }}</dt><dd>{{ count }}</dd></div>{% else %}<div><dt>Отклонённых монет нет</dt><dd>0</dd></div>{% endfor %}</dl>
+    <p class="state-note">У одной монеты может быть несколько причин.</p>
+  </details>
+</section>

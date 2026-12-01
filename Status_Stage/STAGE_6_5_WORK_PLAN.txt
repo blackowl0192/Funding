@@ -1,0 +1,37 @@
+Stage 6.5 - Trade Registration. Repository D:\FUNDING\app.
+Preserve all existing dirty work. No commit/push. Stop before Stage 6.6.
+No main-DB migrations or test positions. Separate verification DB only.
+No private APIs/orders/background monitoring/closing/portfolio/TOP changes.
+
+1. DONE - schema 015, no trades; verified read-only backup restored separately.
+   Prompt: Check actual schema/migration versions and existing calculator DTO,
+   finance, funding quality, active page, transactions and verified-backup guard.
+   Identify fee/quantity/time ambiguities. Preserve Stage 6.1-6.4 behavior.
+2. DONE - typed facts/snapshot and shared actual economics implemented; tests next.
+   Prompt: Persist server-created full forecast separately from actuals. Decimal,
+   UTC, nullable unknown fees/conversions; BASE fee once; existing hedge tolerance.
+   Reuse Strategy Economics and Stage 6.4 projections/payback, no fake fills or
+   retrospective realized funding. Allow real incomplete/risky exposure.
+3. DONE - migration 016/repository implemented; apply only to verification DB next.
+   Prompt: Use next free migration; typed money/legs/events plus durable saved
+   forecast. One unfinished trade partial unique constraint; idempotency, atomic
+   writes, optimistic edit revision, immutable snapshot and append-only audit.
+   Restrict history FKs, survive deactivation. Test DB only; old main schema works
+   with explicit registration-pending capability instead of HTTP 500.
+4. DONE - form/preview/confirmation/corrections/active page implemented; verify next.
+   Prompt: Save forecast before manual execution. Preview compares facts and
+   recalculates; explicit confirmation then atomic save. Resume saved forecast
+   after restart. Never replace route or original forecast. No financial JS.
+   Local user times -> aware UTC, no silent timezone guessing. Honest no-monitor.
+5. DONE - 605 full pytest, ruff/mypy/diff passed; isolated browser + restart checked.
+   Prompt: Cover the 20 required cases incl transaction failure/concurrency,
+   unknown/base/BNB fees, stale forecast, immutable edits and restart. Migrate
+   verified separate DB, confirm existing row counts/finance intact. Run full
+   pytest/ruff/mypy/diff, desktop/mobile and HTTP smoke. No production fake trade.
+6. DONE - STAGE_6_5_FINAL_REPORT.md saved. Stop before Stage 6.6.
+   Final: main schema remains 015; migration 016 only in verification DB.
+   Main Web 8000 / Collector running. /ready degraded due existing public
+   metadata adapter failures; no freshness bypass. Temporary Web/Chrome stopped.
+   Prompt: Save STAGE_6_5_FINAL_REPORT.md with schema/application status, test
+   evidence, formulas/assumptions, files and remaining limits. Main migration
+   pending explicit user permission. Stop; do not start Stage 6.6.

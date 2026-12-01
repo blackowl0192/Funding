@@ -86,6 +86,26 @@ class HedgeSizingService:
     ) -> HedgeSizingComputation:
         route = await self._route(route_id)
         context = await self._context(route)
+        return await self.size_prepared_route(
+            route, context, spot_budget=spot_budget, leverage=leverage,
+            execution_mode=execution_mode, fee_deduction_asset=fee_deduction_asset, limit=limit,
+        )
+
+    async def size_prepared_route(
+        self,
+        route: StrategyRoute,
+        context: HedgeSizingContext,
+        *,
+        spot_budget: Decimal | None = None,
+        leverage: int | None = None,
+        execution_mode: ExecutionMode = ExecutionMode.TAKER,
+        fee_deduction_asset: FeeDeductionAsset | None = None,
+        limit: int = 100,
+    ) -> HedgeSizingComputation:
+        """Reuse sizing with an immutable, transaction-local capital snapshot."""
+        route_id = route.id
+        if route_id is None:
+            raise FundingTerminalError("A persisted route ID is required for sizing.")
         spot_capital = context.spot_capital
         futures_capital = context.futures_capital
         selected_leverage = leverage or futures_capital.futures_leverage
@@ -196,7 +216,7 @@ class HedgeSizingService:
             raise FundingTerminalError(f"Route {route_id} not found.")
         return route
 
-    async def _context(self, route: StrategyRoute) -> _SizingContext:
+    async def _context(self, route: StrategyRoute) -> HedgeSizingContext:
         instrument_rows = await self._instruments.get_by_ids(
             (route.spot_instrument_id, route.futures_instrument_id)
         )
@@ -229,7 +249,7 @@ class HedgeSizingService:
             raise FundingTerminalError("Spot fee schedule is unavailable.")
         if spot_fee.fee_review_required:
             raise FundingTerminalError("Spot fee schedule is not configured.")
-        return _SizingContext(
+        return HedgeSizingContext(
             spot_instrument=spot_instrument,
             futures_instrument=futures_instrument,
             spot_capital=spot_capital,
@@ -325,7 +345,7 @@ def format_hedge_sizing_lines(computation: HedgeSizingComputation) -> list[str]:
 
 
 @dataclass(frozen=True, slots=True)
-class _SizingContext:
+class HedgeSizingContext:
     spot_instrument: ExchangeInstrumentRecord
     futures_instrument: ExchangeInstrumentRecord
     spot_capital: ExchangeCapitalAllocation

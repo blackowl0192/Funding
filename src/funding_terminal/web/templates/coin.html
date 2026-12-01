@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "partials/ui_icons.html" import icon with context %}
+{% block title %}{{ asset }} | Funding Arbitrage Terminal{% endblock %}
+{% block content %}
+<div class="simple-view coin-detail">
+  <a class="link back-link" href="/">К монетам</a>
+  <header class="page-header"><h1>{{ asset }}</h1><a class="link" href="/funding/{{ asset }}{% if selected_futures %}?exchange={{ selected_futures.value }}{% endif %}">Аналитика фандинга</a></header>
+  {% include "partials/coin_funding.html" %}
+  {% include "partials/calculator_form.html" %}
+  <section id="trade-calculation-result" class="flat-section" aria-live="polite" aria-label="Результат расчёта">
+    {% if calculations is defined %}{% include "partials/trade_result.html" %}{% else %}<h2>План открытия</h2><p class="state-note">Расчёт не выполнен.</p>{% endif %}
+  </section>
+  <section class="flat-section" aria-labelledby="stable-history">
+    <h2 id="stable-history">Фактический фандинг по Futures биржам</h2>
+    {% for venue in stable_venues %}
+    <details class="simple-disclosure">
+      <summary>{{ venue.exchange.value|title }} · {{ venue.futures_symbol }} · {{ venue.history.window(14).quality.value|status_ru }}</summary>
+      <dl class="key-values">
+        <div><dt>Текущий FR, прогноз за выплату</dt><dd class="mono">{{ venue.current.last_funding_rate|rate if venue_current_good[venue.instrument_id] else '-' }}</dd></div>
+        <div><dt>Текущий интервал</dt><dd>{{ venue.current.funding_interval_hours|hours if venue_current_good[venue.instrument_id] else '-' }}</dd></div>
+        <div><dt>Следующая выплата</dt><dd>{{ venue.current.next_funding_time|utc if venue_current_good[venue.instrument_id] else '-' }}</dd></div>
+        {% for days in [7, 14, 30] %}
+        <div><dt>Накопленный FR {{ days }}д, наблюдаемый</dt><dd class="mono">{{ venue.history.window(days).cumulative|rate }}</dd></div>
+        <div><dt>Средний суточный FR {{ days }}д</dt><dd class="mono">{{ venue.history.window(days).mean_daily|rate }}</dd></div>
+        {% endfor %}
+        <div><dt>Медианный суточный FR 14д</dt><dd class="mono">{{ venue.history.window(14).median_daily|rate }}</dd></div>
+        <div><dt>Полных дней, 14д</dt><dd>{{ venue.history.window(14).complete_days }} / 14</dd></div>
+        <div><dt>Положительные / отрицательные / нулевые дни</dt><dd>{{ venue.history.window(14).positive_days }} / {{ venue.history.window(14).negative_days }} / {{ venue.history.window(14).neutral_days }}</dd></div>
+        <div><dt>Положительных выплат, 14д</dt><dd>{{ venue.history.window(14).positive_payments }} / {{ venue.history.window(14).payment_count }} · {{ venue.history.window(14).positive_payment_ratio|ratio }}</dd></div>
+        <div><dt>Текущая серия фактических выплат</dt><dd>{{ venue.history.current_streak.count }} · {{ venue.history.current_streak.duration_hours|decimal }} ч / {{ venue.history.current_streak.duration_days|decimal }} д</dd></div>
+        <div><dt>Максимальная серия, консервативная оценка по сохранённой истории</dt><dd>{{ venue.history.longest_streak.count }} · {{ venue.history.longest_streak.duration_hours|decimal }} ч</dd></div>
+        <div><dt>Сегодня, незавершённые UTC-сутки</dt><dd class="mono">{{ today[venue.instrument_id]|rate }}</dd></div>
+      </dl>
+    </details>
+    {% else %}<p class="state-note">Сохранённых активных Futures инструментов нет.</p>{% endfor %}
+  </section>
+  <section class="flat-section"><details class="simple-disclosure"><summary>Доступные маршруты · {{ routes|length }}</summary><ul class="route-links">{% for route in routes %}<li><a class="link" href="/routes/{{ route.id }}">{{ route.spot_exchange.value|title }} Spot → {{ route.futures_exchange.value|title }} Futures</a></li>{% else %}<li class="muted">Нет сохранённых активных маршрутов</li>{% endfor %}</ul></details></section>
+  <section class="flat-section" aria-labelledby="monitoring"><h2 id="monitoring">Мониторинг</h2>
+    <p class="state-note">Автоматический мониторинг будет подключён на Stage 6.6.</p>
+    <a class="button secondary" href="/active-trade">Активная сделка</a>
+  </section>
+</div>
+{% endblock %}
