@@ -4,9 +4,8 @@ cd /d "%~dp0"
 
 set "PYTHON_EXE=.venv\Scripts\python.exe"
 
-if not exist "%PYTHON_EXE%" (
-    echo ERROR: Virtual environment not found.
-    echo Run scripts\setup_local.ps1 first.
+call scripts\check_venv.cmd
+if errorlevel 1 (
     pause
     exit /b 1
 )

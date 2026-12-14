@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "Funding Terminal"
@@ -79,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Funding Terminal runtime manager")
     parser.add_argument("command", choices=[
         "start", "stop", "restart", "status", "open-browser",
-        "start-collector", "stop-collector", "collector-status",
+        "start-collector", "stop-collector", "collector-status", "doctor",
     ])
     parser.add_argument("--open-browser", action="store_true")
     args = parser.parse_args(argv)
@@ -105,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
             return status()
         if args.command == "open-browser":
             return open_browser()
+        if args.command == "doctor":
+            return doctor()
     except RuntimeError as exc:
         print(f"ERROR: {exc}")
         write_manager_log(f"error={exc}")
@@ -150,6 +153,8 @@ def start(*, open_browser: bool = False) -> int:
     if db_check.returncode != 0:
         print("Database check failed. Start aborted.")
         print_cli_output(db_check)
+        for line in database_hints(database_url_from_env()):
+            print(line)
         return 1
 
     append_start_separator()
@@ -276,6 +281,84 @@ def open_browser() -> int:
     open_url(config.url)
     print(f"Opened {config.url}")
     return 0
+
+
+def doctor() -> int:
+    """Print a readable environment checklist; return 1 if something blocks startup."""
+    problems = 0
+
+    def report(ok: bool, label: str, detail: str = "") -> None:
+        nonlocal problems
+        if not ok:
+            problems += 1
+        suffix = f" - {detail}" if detail else ""
+        print(f"[{'OK' if ok else 'FAIL'}] {label}{suffix}")
+
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    report(version == "3.14", f"Python {version}", sys.executable)
+    report(ENV_FILE.exists(), ".env file", str(ENV_FILE))
+
+    database_url = database_url_from_env()
+    url_ok = bool(database_url) and "CHANGE_ME" not in database_url
+    report(url_ok, "DATABASE_URL", "set" if url_ok else "missing or contains CHANGE_ME")
+
+    if database_url:
+        host, port = database_host_port(database_url)
+        pg_open = is_port_open(host, port, timeout=2.0)
+        report(pg_open, f"PostgreSQL port {host}:{port}",
+               "listening" if pg_open else "nothing is listening")
+        if pg_open:
+            db_check = run_cli(["check-db"])
+            report(db_check.returncode == 0, "Database check (check-db)")
+            if db_check.returncode != 0:
+                print_cli_output(db_check)
+        else:
+            for line in database_hints(database_url):
+                print(line)
+
+    config = load_app_config()
+    if check_health(config, timeout=2.0).ok:
+        print(f"[OK] Funding Terminal is already running at {config.url}")
+    elif is_port_open(config.socket_host, config.port):
+        report(False, f"App port {config.port}", "busy with another program")
+    else:
+        report(True, f"App port {config.port}", "free")
+
+    print()
+    print("Environment looks ready." if problems == 0 else f"Problems found: {problems}.")
+    return 0 if problems == 0 else 1
+
+
+def database_url_from_env() -> str:
+    return os.environ.get("DATABASE_URL", load_env().get("DATABASE_URL", ""))
+
+
+def database_host_port(database_url: str) -> tuple[str, int]:
+    try:
+        parts = urlsplit(database_url)
+        host = parts.hostname or DEFAULT_HOST
+        port = parts.port or 5432
+    except ValueError:
+        return DEFAULT_HOST, 5432
+    return host, port
+
+
+def database_hints(database_url: str) -> list[str]:
+    if not database_url:
+        return ["Hint: DATABASE_URL is missing in .env."]
+    host, port = database_host_port(database_url)
+    if is_port_open(host, port, timeout=2.0):
+        return [
+            f"Hint: PostgreSQL answers on {host}:{port}. Check the password, database name "
+            "and user in DATABASE_URL (.env).",
+        ]
+    return [
+        f"Hint: nothing is listening on {host}:{port}. PostgreSQL is not installed or not running.",
+        "  Check the service: Get-Service *postgres*  (PowerShell)",
+        "  Start it:          Start-Service <service name>",
+        "  After reinstalling Windows, PostgreSQL must be installed again and its service "
+        "registered for the existing data directory.",
+    ]
 
 
 def ensure_runtime_dirs() -> None:

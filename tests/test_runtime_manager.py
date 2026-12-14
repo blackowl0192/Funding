@@ -258,3 +258,32 @@ def test_process_command_line_falls_back_to_windows_peb(
     )
 
     assert runtime_manager.process_command_line(1234).endswith("-m funding_terminal run")
+
+
+def test_database_host_port_parses_url() -> None:
+    url = "postgresql://postgres:secret@db.local:5433/funding_terminal"
+
+    assert runtime_manager.database_host_port(url) == ("db.local", 5433)
+
+
+def test_database_host_port_defaults() -> None:
+    assert runtime_manager.database_host_port("postgresql://postgres@/funding") == (
+        "127.0.0.1",
+        5432,
+    )
+
+
+def test_database_hints_when_postgres_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime_manager, "is_port_open", lambda *args, **kwargs: False)
+
+    hints = runtime_manager.database_hints("postgresql://postgres:x@127.0.0.1:5432/funding")
+
+    assert "nothing is listening on 127.0.0.1:5432" in hints[0]
+
+
+def test_database_hints_when_postgres_is_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime_manager, "is_port_open", lambda *args, **kwargs: True)
+
+    hints = runtime_manager.database_hints("postgresql://postgres:x@127.0.0.1:5432/funding")
+
+    assert "Check the password" in hints[0]
