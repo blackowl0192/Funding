@@ -342,6 +342,22 @@ It executes:
 .venv\Scripts\python.exe -m funding_terminal status
 ```
 
+## After Reinstalling Windows
+
+`.venv` stores the absolute path of the Python it was created from (`.venv\pyvenv.cfg`, `home =`).
+After reinstalling Windows, renaming the Windows user or changing the Python version, `.venv`
+breaks and every `.bat` file stops working. `funding_terminal.bat` now detects this and prints
+where `.venv` expects Python.
+
+1. Install Python 3.14.x (64-bit) from python.org with the `py` launcher. Python 3.15 is not
+   covered by `constraints-windows-py314.txt`.
+2. Double-click `repair_venv.bat`. It rebuilds `.venv` only and does not touch PostgreSQL,
+   `.env`, migrations or data (unlike `setup_local.ps1`, which also runs `migrate`).
+3. Install PostgreSQL 18 again and make sure its Windows service runs and listens on the port
+   from `DATABASE_URL`. If the cluster data directory survived on another disk, register the
+   service for that directory with `pg_ctl register` instead of restoring a backup.
+4. Run `funding_terminal.bat` and choose `7. Check environment` (`runtime_manager.py doctor`).
+
 ## PostgreSQL Troubleshooting
 
 PostgreSQL 18 default Windows tools are usually here:
